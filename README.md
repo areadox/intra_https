@@ -98,6 +98,42 @@ nslookup proxmox.intern.firma.de
 
 Die Antwort muss die IP des Servers sein.
 
+## Mit Pi-hole verbinden
+
+Läuft im Netz schon ein **Pi-hole**, kann er die internen Namen gleich mit beantworten. Pi-hole bleibt dann der DNS-Server für alle Geräte, filtert weiter Werbung und kennt zusätzlich alle Adressen unter deiner internen Domain. Das gilt auch für Dienste, die du später einträgst.
+
+Die Beispiele verwenden die Domain `intranet.areadox.de` und die Server-IP `192.168.0.47`. Setz deine eigenen Werte ein.
+
+**1. In Pi-hole eine Zeile ergänzen:**
+
+```
+address=/intranet.areadox.de/192.168.0.47
+```
+
+- **Pi-hole v6:** *Settings → All settings* → oben auf **Expert** umschalten → Reiter **Miscellaneous** → Feld **`misc.dnsmasq_lines`** → Zeile eintragen → **Save & Apply**
+- **Pi-hole v5:** auf dem Pi-hole per SSH:
+  ```bash
+  echo 'address=/intranet.areadox.de/192.168.0.47' | sudo tee /etc/dnsmasq.d/99-intranet.conf
+  ```
+  ```bash
+  pihole restartdns
+  ```
+
+**2. Im Router** als DNS-Server die **IP des Pi-hole** eintragen, nicht die dieses Servers. Fritzbox: *Heimnetz → Netzwerk → Netzwerkeinstellungen → IPv4-Einstellungen → „Lokaler DNS-Server“*. Bei IPv6 den Haken *„DNSv6-Server auch über Router Advertisement bekanntgeben“* entfernen. War Pi-hole schon so eingerichtet, bleibt alles, wie es ist.
+
+**3. Prüfen am PC:**
+
+```bash
+nslookup jellyfin.intranet.areadox.de
+```
+
+Oben muss die IP des Pi-hole stehen, als Antwort `192.168.0.47`.
+
+**Gut zu wissen:**
+- **Welche Variante in der Verwaltung?** Für Pi-hole passt „Nur internes DNS“, so entsteht kein öffentlicher Eintrag. Der eingebaute DNS-Server wird dann nicht mehr gebraucht, schadet aber nicht, wenn er weiterläuft.
+- **Bei Ausfall:** Ist dieser Server einmal aus, funktioniert das restliche Internet im Netz über Pi-hole weiter. Nur die internen Adressen sind dann nicht erreichbar.
+- **Feste IP:** Die IP dieses Servers steht fest in der Pi-hole-Zeile. Sie muss deshalb im Router fest reserviert sein. Ändert sie sich, die Zeile in Pi-hole anpassen.
+
 ## Später ändern
 
 ```bash
