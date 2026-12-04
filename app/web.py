@@ -247,7 +247,7 @@ def validate(data, saved):
     mode = data.get("dns_mode", "auto")
     if mode not in ("auto", "manual", "local", "pihole"):
         mode = "manual"
-    cfg["pihole_url"] = str(data.get("pihole_url", "")).strip().rstrip("/")
+    cfg["pihole_url"] = pihole_base(str(data.get("pihole_url", "")))
     cfg["pihole_password"] = str(data.get("pihole_password", "")) or str(saved.get("pihole_password", ""))
     if mode == "pihole":
         if not re.match(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?$", cfg["pihole_url"]):
@@ -547,9 +547,26 @@ def pihole_request(base, method, path, body=None, sid=None):
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")[:200]
+        if e.code == 404 and path == "/api/auth":
+            raise PiholeError(f"Unter {base} gibt es keine Pi-hole-v6-Schnittstelle (HTTP 404). Adresse prüfen – "
+                              "Pi-hole v5 wird nicht unterstützt, dann die Zeile von Hand eintragen (siehe README).") from None
+        if e.code == 401 and path == "/api/auth":
+            raise PiholeError("Pi-hole hat die Anmeldung abgelehnt (falsches Passwort). Passwort bzw. App-Passwort "
+                              "prüfen.") from None
+        if e.code == 429:
+            raise PiholeError("Pi-hole meldet zu viele Anmeldeversuche – kurz warten und erneut versuchen.") from None
         raise PiholeError(f"{method} {path}: HTTP {e.code} {detail}") from None
     except (urllib.error.URLError, OSError) as e:
         raise PiholeError(f"Pi-hole unter {base} nicht erreichbar: {e}") from None
+
+
+def pihole_base(url):
+    """http://192.168.0.10/admin/ -> http://192.168.0.10 (Adresse so, wie sie im Browser steht, ist erlaubt)."""
+    url = url.strip().rstrip("/")
+    for suffix in ("/admin", "/api"):
+        if url.lower().endswith(suffix):
+            url = url[: -len(suffix)]
+    return url
 
 
 def pihole_line(cfg, ip):
@@ -559,13 +576,17 @@ def pihole_line(cfg, ip):
 def pihole_update(cfg, log, ip=None, remove=False):
     """Setzt bzw. entfernt die Zeile address=/<domain>/<ip> in Pi-hole (misc.dnsmasq_lines).
     Andere Zeilen bleiben unverändert. Rückgabe: True bei Erfolg."""
-    base = cfg["pihole_url"].rstrip("/")
+    base = pihole_base(cfg["pihole_url"])
     prefix = f"address=/{cfg['domain']}/"
     try:
         auth = pihole_request(base, "POST", "/api/auth", {"password": cfg["pihole_password"]})
-        sid = (auth.get("session") or {}).get("sid")
-        if not sid:
-            raise PiholeError("Anmeldung abgelehnt – Passwort bzw. App-Passwort prüfen.")
+        session = auth.get("session") or {}
+        if not session.get("valid"):
+            detail = session.get("message") or (auth.get("error") or {}).get("message") or ""
+            raise PiholeError("Pi-hole hat die Anmeldung abgelehnt" + (f" ({detail})" if detail else "")
+                              + ". Passwort bzw. App-Passwort prüfen – bei eingeschalteter Zwei-Faktor-Anmeldung "
+                              "ein App-Passwort verwenden.")
+        sid = session.get("sid")   # None, wenn im Pi-hole kein Passwort gesetzt ist
         try:
             current = (pihole_request(base, "GET", "/api/config/misc/dnsmasq_lines", sid=sid)
                        .get("config", {}).get("misc", {}).get("dnsmasq_lines", []))
@@ -579,10 +600,11 @@ def pihole_update(cfg, log, ip=None, remove=False):
             log(f"Pi-hole: {'Eintrag entfernt' if remove else 'Eintrag gesetzt: ' + pihole_line(cfg, ip)}.")
             return True
         finally:
-            try:
-                pihole_request(base, "DELETE", "/api/auth", sid=sid)
-            except PiholeError:
-                pass
+            if sid:
+                try:
+                    pihole_request(base, "DELETE", "/api/auth", sid=sid)
+                except PiholeError:
+                    pass
     except PiholeError as e:
         log(f"WARNUNG: {e}")
         return False
