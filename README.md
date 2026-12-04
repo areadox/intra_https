@@ -108,7 +108,13 @@ Läuft im Netz schon ein **Pi-hole**, kann er die internen Namen gleich mit bean
 2. In der Verwaltung von Interne HTTPS **„Pi-hole im Netz“** wählen und die Adresse des Pi-hole (z. B. `http://192.168.0.10`) und das App-Passwort eintragen.
 3. **Speichern und anwenden.**
 
-Das Tool trägt die Zeile `address=/<Domain>/<IP dieses Servers>` selbst in Pi-hole ein. Ein Timer prüft alle 5 Minuten, ob die IP noch stimmt, und passt die Zeile bei Bedarf an. Eine feste IP ist deshalb nicht nötig. Beim Umstellen auf eine andere Variante, beim Domainwechsel oder beim Deinstallieren wird die Zeile wieder entfernt. Andere Einträge in Pi-hole bleiben unverändert. Im Router muss der **Pi-hole** als DNS-Server eingetragen sein, siehe Schritt 2 unten.
+Das Tool trägt die Namen aller Dienste selbst als **„Lokale DNS-Einträge“** in Pi-hole ein, z. B. `start.…`, `jellyfin.…`, `proxmox.…`. Du findest sie in Pi-hole unter *Settings → Local DNS Records*.
+- **Neue Dienste:** Kommen in der Verwaltung Dienste dazu, ergänzt das Tool sie beim Anwenden.
+- **IP-Wechsel:** Ein Timer prüft alle 5 Minuten, ob die IP noch stimmt. Eine feste IP ist deshalb nicht nötig.
+- **Entfernen:** Beim Umstellen auf eine andere Variante oder beim Deinstallieren entfernt das Tool seine Einträge wieder. Eigene Einträge in Pi-hole bleiben unberührt.
+- **Router:** Der **Pi-hole** muss als DNS-Server eingetragen sein, siehe Schritt 2 unten.
+
+> Pi-hole erlaubt über seine Schnittstelle keine Platzhalter-Einträge (`*.<Domain>`). Deshalb steht jeder Dienst einzeln drin. Wer einen Platzhalter möchte, trägt die Zeile wie unten beschrieben von Hand ein. Dann für Interne HTTPS am besten „Nur internes DNS“ wählen, damit sich beide nicht in die Quere kommen.
 
 ### Von Hand (auch Pi-hole v5)
 

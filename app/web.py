@@ -83,6 +83,7 @@ DEFAULT_CONFIG = {
     "dns_mode": "auto",
     "pihole_url": "",
     "pihole_password": "",
+    "pihole_line": "",          # zuletzt vom Tool in Pi-hole geschriebene Zeile (zum gezielten Entfernen)
     "local_ip": "",
     "upstream_dns": "",
     "interface": "",
@@ -248,6 +249,7 @@ def validate(data, saved):
     if mode not in ("auto", "manual", "local", "pihole"):
         mode = "manual"
     cfg["pihole_url"] = pihole_base(str(data.get("pihole_url", "")))
+    cfg["pihole_line"] = saved.get("pihole_line", "")
     cfg["pihole_password"] = str(data.get("pihole_password", "")) or str(saved.get("pihole_password", ""))
     if mode == "pihole":
         if not re.match(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?$", cfg["pihole_url"]):
@@ -569,15 +571,29 @@ def pihole_base(url):
     return url
 
 
+def pihole_names(cfg):
+    """Alle Namen, die Pi-hole auflösen soll (Startseite + jeder Dienst)."""
+    names = ([f"start.{cfg['domain']}"] if cfg.get("start_page") else [])
+    names += [f"{sv['subdomain']}.{cfg['domain']}" for sv in cfg.get("services", [])]
+    return names
+
+
 def pihole_line(cfg, ip):
-    return f"address=/{cfg['domain']}/{ip}"
+    """Eine Zeile im HOSTS-Format: "IP name1 name2 …" (Pi-hole: Lokale DNS-Einträge)."""
+    names = pihole_names(cfg)
+    return f"{ip} {' '.join(names)}" if names else ""
 
 
 def pihole_update(cfg, log, ip=None, remove=False):
-    """Setzt bzw. entfernt die Zeile address=/<domain>/<ip> in Pi-hole (misc.dnsmasq_lines).
-    Andere Zeilen bleiben unverändert. Rückgabe: True bei Erfolg."""
+    """Setzt bzw. entfernt die Namen der Dienste in Pi-hole (dns.hosts = „Lokale DNS-Einträge“).
+
+    Pi-hole erlaubt über die API keine Platzhalter-Einträge (misc.dnsmasq_lines ist gesperrt), daher
+    steht jeder Name einzeln in einer gemeinsamen Zeile. Entfernt wird nur die Zeile, die dieses Tool
+    selbst zuletzt geschrieben hat (cfg["pihole_line"]) – eigene Einträge bleiben unverändert.
+    Rückgabe: True bei Erfolg; cfg["pihole_line"] enthält danach die aktuelle Zeile."""
     base = pihole_base(cfg["pihole_url"])
-    prefix = f"address=/{cfg['domain']}/"
+    own = cfg.get("pihole_line") or ""
+    line = "" if remove else pihole_line(cfg, ip)
     try:
         auth = pihole_request(base, "POST", "/api/auth", {"password": cfg["pihole_password"]})
         session = auth.get("session") or {}
@@ -588,16 +604,20 @@ def pihole_update(cfg, log, ip=None, remove=False):
                               "ein App-Passwort verwenden.")
         sid = session.get("sid")   # None, wenn im Pi-hole kein Passwort gesetzt ist
         try:
-            current = (pihole_request(base, "GET", "/api/config/misc/dnsmasq_lines", sid=sid)
-                       .get("config", {}).get("misc", {}).get("dnsmasq_lines", []))
-            wanted = [line for line in current if not line.startswith(prefix)]
-            if not remove:
-                wanted.append(pihole_line(cfg, ip))
+            current = (pihole_request(base, "GET", "/api/config/dns/hosts", sid=sid)
+                       .get("config", {}).get("dns", {}).get("hosts", []))
+            wanted = [x for x in current if x not in (own, line) or not x]
+            if line:
+                wanted.append(line)
             if wanted == current:
-                log(f"Pi-hole: Eintrag ist aktuell ({pihole_line(cfg, ip) if not remove else 'keiner vorhanden'}).")
-                return True
-            pihole_request(base, "PATCH", "/api/config", {"config": {"misc": {"dnsmasq_lines": wanted}}}, sid=sid)
-            log(f"Pi-hole: {'Eintrag entfernt' if remove else 'Eintrag gesetzt: ' + pihole_line(cfg, ip)}.")
+                log("Pi-hole: Einträge sind aktuell." if line else "Pi-hole: kein eigener Eintrag vorhanden.")
+            else:
+                pihole_request(base, "PATCH", "/api/config", {"config": {"dns": {"hosts": wanted}}}, sid=sid)
+                if line:
+                    log(f"Pi-hole: {len(pihole_names(cfg))} Name(n) auf {ip} gesetzt (Lokale DNS-Einträge).")
+                else:
+                    log("Pi-hole: eigene Einträge entfernt.")
+            cfg["pihole_line"] = line
             return True
         finally:
             if sid:
@@ -745,14 +765,18 @@ def apply(cfg, log=print, old=None):
         delete_public_record(cfg, log)
 
     # Pi-hole: alte Zeile entfernen (anderer Pi-hole/Domain oder Modus gewechselt), neue setzen
-    if old and pihole_mode(old) and (not pihole_mode(cfg) or (old["pihole_url"], old["domain"]) != (cfg["pihole_url"], cfg["domain"])):
+    if old and pihole_mode(old) and (not pihole_mode(cfg) or old["pihole_url"] != cfg["pihole_url"]):
         pihole_update(old, log, remove=True)
+        cfg["pihole_line"] = "" if old["pihole_url"] != cfg["pihole_url"] else old.get("pihole_line", "")
     if pihole_mode(cfg):
         ip = current_ip(cfg)
         if not ip:
             log("WARNUNG: IP dieses Servers nicht ermittelt – Pi-hole-Eintrag nicht gesetzt.")
         elif not pihole_update(cfg, log, ip):
-            log("Der Pi-hole-Eintrag konnte nicht gesetzt werden – Adresse und Passwort prüfen.")
+            log("Der Pi-hole-Eintrag konnte nicht gesetzt werden – siehe Warnung oben.")
+    elif old and pihole_mode(old):
+        cfg["pihole_line"] = ""
+    save_config(cfg)   # u.a. die zuletzt geschriebene Pi-hole-Zeile merken
     manage_sync_timer(pihole_mode(cfg), log)
     run(compose + ["ps"], log)
     log("Fertig.")
@@ -980,13 +1004,17 @@ def main():
         cfg = load_config()
         if os.path.exists(CONFIG_FILE) and pihole_mode(cfg):
             ip = current_ip(cfg)
-            return 0 if (ip and pihole_update(cfg, print, ip)) else 1
+            ok = bool(ip) and pihole_update(cfg, print, ip)
+            if ok:
+                save_config(cfg)
+            return 0 if ok else 1
         return 0
     if args.cmd == "uninstall":
         cfg = load_config() if os.path.exists(CONFIG_FILE) else None
         if cfg and pihole_mode(cfg):
             manage_sync_timer(False, print)
-            pihole_update(cfg, print, remove=True)
+            if pihole_update(cfg, print, remove=True):
+                save_config(cfg)
         compose_file = os.path.join(DATA_DIR, "compose.yml")
         if cfg and acme(cfg) and dns_mode(cfg) in ("auto", "local", "pihole"):
             # zuerst den DNS-Update-Dienst stoppen, sonst legt er den Eintrag gleich wieder an

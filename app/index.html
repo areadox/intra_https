@@ -93,9 +93,9 @@
           Braucht eine <b>feste IP</b> und eine Einstellung im Router.</small></span></label>
       <label class="check"><input type="radio" name="dns_mode" value="pihole">
         <span>Pi-hole im Netz – kein öffentlicher Eintrag
-          <small>Trägt <code>*.&lt;Domain&gt;</code> → IP dieses Servers automatisch in deinen Pi-hole (ab Version 6) ein
-          und passt den Eintrag alle 5 Minuten an die aktuelle IP an. Wird beim Umstellen oder Deinstallieren wieder
-          entfernt. Pi-hole bleibt der DNS-Server für alle Geräte.</small></span></label>
+          <small>Trägt die Namen aller Dienste als „Lokale DNS-Einträge“ mit der IP dieses Servers automatisch in deinen
+          Pi-hole (ab Version 6) ein, ergänzt neue Dienste beim Anwenden und passt die IP alle 5 Minuten an. Wird beim
+          Umstellen oder Deinstallieren wieder entfernt; eigene Einträge im Pi-hole bleiben unberührt.</small></span></label>
       <div class="error" data-err="dns_mode"></div>
       <div id="pihole_opts" class="hidden">
         <label class="field" for="pihole_url">Adresse des Pi-hole</label>
