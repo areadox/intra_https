@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interne HTTPS</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --text:#1d2330; --muted:#5d6677; --line:#dde1e8; --accent:#2f6fde;
+          --accent-text:#fff; --ok:#1f8a4c; --warn:#b26a00; --err:#c62f2f; --code:#f0f2f5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171c; --card:#1d2128; --text:#e6e9ef; --muted:#9aa3b2; --line:#313743; --accent:#5b8ef0;
+            --accent-text:#0d1117; --ok:#4cc283; --warn:#e0a640; --err:#f07070; --code:#262b33; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:24px 16px 64px; }
+  h1 { font-size:1.6rem; margin:8px 0 4px; } h2 { font-size:1.1rem; margin:0 0 12px; }
+  .lead { color:var(--muted); margin:0 0 24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:20px; margin-bottom:16px; }
+  label.field { display:block; margin:12px 0 4px; font-weight:600; }
+  .hint { color:var(--muted); font-size:.9rem; margin:4px 0 0; }
+  input[type=text], input[type=password], input[type=email], select {
+    width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:7px; background:var(--bg); color:var(--text); font:inherit; }
+  input:focus, select:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  .check { display:flex; gap:10px; align-items:flex-start; padding:6px 0; cursor:pointer; }
+  .check input { margin-top:4px; width:17px; height:17px; accent-color:var(--accent); }
+  .check small { display:block; color:var(--muted); }
+  .error { color:var(--err); font-size:.9rem; margin-top:4px; }
+  .hidden { display:none !important; }
+  button { font:inherit; font-weight:600; border:0; border-radius:8px; padding:11px 20px; cursor:pointer; background:var(--accent); color:var(--accent-text); }
+  button.secondary { background:transparent; color:var(--text); border:1px solid var(--line); }
+  button.small { font-size:.85rem; padding:4px 10px; }
+  button:disabled { opacity:.5; cursor:default; }
+  .actions { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+  .banner { border-left:4px solid var(--warn); background:var(--code); padding:10px 14px; border-radius:6px; margin:12px 0; }
+  .banner.ok { border-color:var(--ok); } .banner.err { border-color:var(--err); }
+  code { background:var(--code); padding:1px 6px; border-radius:4px; font-size:.92em; }
+  .svc { border:1px solid var(--line); border-radius:8px; padding:4px 14px 12px; margin:12px 0; }
+  .svc .row { display:flex; gap:12px; flex-wrap:wrap; } .svc .row > div { flex:1 1 200px; }
+  .svc .head { display:flex; justify-content:space-between; align-items:center; margin-top:8px; gap:8px; }
+  .svc .preview { font-weight:600; word-break:break-all; }
+  .svc .checks { display:flex; flex-wrap:wrap; gap:0 18px; }
+  .status { display:flex; align-items:center; gap:10px; font-weight:600; }
+  .spinner { width:16px; height:16px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin 1s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  pre.log { background:var(--code); border-radius:8px; padding:12px; max-height:360px; overflow:auto; font:12px/1.45 ui-monospace,Menlo,Consolas,monospace; white-space:pre-wrap; word-break:break-word; }
+  table { width:100%; border-collapse:collapse; } td { padding:8px 4px; border-bottom:1px solid var(--line); vertical-align:top; }
+  td:first-child { color:var(--muted); width:38%; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Interne HTTPS</h1>
+  <p class="lead">Geräte und Programme im Firmennetz unter <code>https://name.&lt;domain&gt;</code> – mit gültigem
+    Zertifikat, ohne Browser-Warnung und ohne offenen Port.</p>
+
+  <div id="loading" class="card"><div class="status"><div class="spinner"></div>Lade …</div></div>
+
+  <form id="form" class="hidden" autocomplete="off" novalidate>
+    <section class="card">
+      <h2>1. Domain und Zertifikat</h2>
+      <label class="field" for="domain">Domain für das interne Netz</label>
+      <input type="text" id="domain" placeholder="z.B. intern.firma.de">
+      <p class="hint">Am besten eine Subdomain einer Domain, die dir gehört. Dienste erscheinen dann unter
+        <code>https://nas.intern.firma.de</code> usw. Website und E-Mail der Hauptdomain bleiben unberührt.</p>
+      <div class="error" data-err="domain"></div>
+
+      <label class="field" for="provider">DNS-Anbieter der Domain</label>
+      <select id="provider"></select>
+      <p class="hint" id="provider_hint"></p>
+      <div id="creds"></div>
+
+      <div id="acme_opts">
+        <label class="field" for="acme_email">E-Mail für Let's Encrypt <span class="hint">(optional)</span></label>
+        <input type="email" id="acme_email">
+        <div class="error" data-err="acme_email"></div>
+        <label class="check"><input type="checkbox" id="dns_auto_update">
+          <span>DNS-Eintrag automatisch auf die IP dieses Servers setzen
+            <small>Legt <code>*.&lt;Domain&gt;</code> beim Anbieter selbst an und passt ihn an, wenn sich die IP
+            ändert (Prüfung alle 5 Minuten). Dann ist keine feste IP im Netz nötig.</small></span></label>
+      </div>
+
+      <details style="margin-top:8px"><summary class="hint">Erweitert</summary>
+        <label class="field" for="zone">DNS-Zone beim Anbieter <span class="hint">(leer = automatisch, z.B. firma.de)</span></label>
+        <input type="text" id="zone" placeholder="nur nötig bei Domains wie firma.co.uk">
+        <div class="error" data-err="zone"></div>
+        <label class="field" for="interface">Netzwerkkarte für das DNS-Update <span class="hint">(leer = automatisch)</span></label>
+        <input type="text" id="interface">
+      </details>
+
+      <div class="banner" id="dns_banner"></div>
+      <div class="banner" id="rebind">Router mit <b>DNS-Rebind-Schutz</b> (z.B. Fritzbox) blockieren Namen, die auf
+        interne IPs zeigen. Domain dort als Ausnahme eintragen – Fritzbox: <i>Heimnetz → Netzwerk →
+        Netzwerkeinstellungen → DNS-Rebind-Schutz</i>.</div>
+    </section>
+
+    <section class="card">
+      <h2>2. Dienste</h2>
+      <p class="hint" style="margin-top:0">Jedes Gerät bzw. Programm mit seiner Adresse im Netz eintragen.</p>
+      <div id="services"></div>
+      <button type="button" class="secondary" id="svc_add">+ Dienst hinzufügen</button>
+    </section>
+
+    <section class="card">
+      <h2>3. Startseite</h2>
+      <label class="check"><input type="checkbox" id="start_page">
+        <span>Startseite mit Links zu allen Diensten unter <code>https://start.&lt;Domain&gt;</code></span></label>
+      <div id="start_opts">
+        <label class="field" for="start_title">Überschrift</label>
+        <input type="text" id="start_title" placeholder="z.B. Muster GmbH – Dienste im Firmennetz">
+      </div>
+    </section>
+
+    <div class="banner err hidden" id="form_error"></div>
+    <div class="actions">
+      <button type="submit" id="apply_btn">Speichern und anwenden</button>
+      <button type="button" class="secondary" id="quit_btn">Beenden</button>
+      <span class="hint">Beim ersten Mal 2–5 Minuten (Caddy wird mit DNS-Plugin gebaut).</span>
+    </div>
+  </form>
+
+  <section id="progress" class="card hidden">
+    <h2>Anwenden</h2>
+    <div class="status" id="run_status"><div class="spinner"></div><span>Läuft …</span></div>
+    <pre class="log" id="log"></pre>
+    <div class="actions" id="after" style="margin-top:12px"></div>
+  </section>
+
+  <section id="result" class="card hidden">
+    <h2>Deine Adressen</h2>
+    <table id="urls"></table>
+    <div id="result_notes"></div>
+    <p class="hint">Das Zertifikat wird beim ersten Mal im Hintergrund geholt – das kann 1–2 Minuten dauern
+      (bei netcup bis zu 15 Minuten). Kontrolle: <code>sudo docker logs interne-https-caddy</code></p>
+  </section>
+
+  <section id="bye" class="card hidden"><h2>Beendet</h2>
+    <p>Später wieder öffnen: <code>sudo /opt/skripte/interne-https/interne-https.sh</code></p></section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let INFO = null, logNext = 0;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (r.status === 403) { document.body.innerHTML = "<main><div class='card'><h2>Kein Zugriff</h2><p>Bitte den Link aus dem Terminal erneut öffnen.</p></div></main>"; throw new Error("403"); }
+  return r.json();
+}
+function el(tag, attrs = {}, kids = []) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) { if (k === "text") e.textContent = v; else e.setAttribute(k, v); }
+  for (const k of kids) e.appendChild(k);
+  return e;
+}
+const show = (id, on) => $(id).classList.toggle("hidden", !on);
+function slugify(t) {
+  return t.toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss")
+          .replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63);
+}
+
+/* ---------- Formular ---------- */
+function build() {
+  const c = INFO.config;
+  $("domain").value = c.domain || "";
+  for (const p of INFO.providers) $("provider").appendChild(el("option", {value: p.id, text: p.title}));
+  $("provider").value = c.provider || "cloudflare";
+  $("acme_email").value = c.acme_email || "";
+  $("dns_auto_update").checked = c.dns_auto_update !== false;
+  $("zone").value = c.zone || "";
+  $("interface").value = c.interface || "";
+  $("interface").placeholder = INFO.interface ? "automatisch: " + INFO.interface : "";
+  $("start_page").checked = c.start_page !== false;
+  $("start_title").value = c.start_title || "";
+  for (const s of c.services || []) addService(s);
+  if (!(c.services || []).length) addService();
+
+  $("provider").addEventListener("change", () => { buildCreds(); update(); });
+  for (const id of ["domain", "dns_auto_update", "start_page"]) $(id).addEventListener("input", update);
+  $("svc_add").addEventListener("click", () => addService());
+  buildCreds(); update();
+  show("loading", false); show("form", true);
+}
+
+function buildCreds() {
+  const box = $("creds"); box.innerHTML = "";
+  const p = INFO.providers.find((x) => x.id === $("provider").value);
+  for (const key of p.keys) {
+    const i = el("input", {type: "password", id: "cred_" + key, autocomplete: "off"});
+    if ((INFO.config.credentials_saved || []).includes(key)) i.placeholder = "gespeichert – leer lassen zum Behalten";
+    box.append(el("label", {class: "field", for: i.id, text: key}), i, el("div", {class: "error", "data-err": "cred_" + key}));
+  }
+  const hints = {
+    cloudflare: "API-Token mit dem Recht „Zone → DNS → Bearbeiten“ für die Zone.",
+    hetzner: "API-Token aus der Hetzner Console (Projekt → Sicherheit → API-Tokens, Lesen & Schreiben). Die DNS-Zone muss dort angelegt sein.",
+    ionos: "API-Schlüssel aus dem IONOS-Entwicklerbereich, Format präfix.geheimnis.",
+    netcup: "Kundennummer, API-Key und API-Passwort aus dem netcup-CCP. netcup braucht bis zu 15 Minuten für das Zertifikat.",
+    desec: "Token aus dem deSEC-Konto.",
+    internal: "Ohne DNS-API: Caddy erstellt eine eigene Zertifizierungsstelle. Deren Root-Zertifikat muss auf allen Geräten installiert werden (Download nach dem Anwenden), und der DNS-Eintrag wird von Hand angelegt.",
+  };
+  $("provider_hint").textContent = hints[p.id] || "";
+}
+
+function update() {
+  const d = $("domain").value.trim().toLowerCase();
+  const internal = $("provider").value === "internal";
+  show("acme_opts", !internal);
+  const auto = !internal && $("dns_auto_update").checked;
+  $("dns_banner").classList.toggle("ok", auto);
+  $("dns_banner").innerHTML = "";
+  if (auto) {
+    $("dns_banner").append("Der DNS-Eintrag ", el("code", {text: "*." + (d || "…")}), " wird automatisch auf die IP dieses Servers (" + (INFO.server_ip || "?") + ") gesetzt und aktuell gehalten.");
+  } else {
+    $("dns_banner").append("DNS-Eintrag beim Anbieter anlegen: ", el("code", {text: "*." + (d || "…") + "  A  " + (INFO.server_ip || "IP")}),
+      ". Die IP muss fest sein (im Router reservieren)" + (INFO.ip_dynamic ? " – sie kommt gerade per DHCP!" : "."));
+  }
+  show("start_opts", $("start_page").checked);
+  document.querySelectorAll("#services .svc").forEach((b) => b._upd());
+}
+
+function addService(s = {}) {
+  const box = el("div", {class: "svc"});
+  const field = (f, label, attrs = {}) => {
+    const i = el("input", Object.assign({type: "text", "data-f": f}, attrs));
+    if (s[f] !== undefined) i.value = s[f];
+    const err = el("div", {class: "error", "data-e": f});
+    i.addEventListener("input", () => { err.textContent = ""; upd(); });
+    return [el("div", {}, [el("label", {class: "field", text: label}), i, err]), i];
+  };
+  const [wT, title] = field("title", "Name", {placeholder: "z.B. Proxmox"});
+  const [wU] = field("url", "Adresse im Netz", {placeholder: "z.B. https://192.168.1.5:8006"});
+  const [wS, sub] = field("subdomain", "Subdomain", {placeholder: "automatisch aus dem Namen"});
+  const [wD] = field("description", "Beschreibung (Startseite)", {placeholder: "optional"});
+  const cb = (f, text) => { const c = el("input", {type: "checkbox", "data-f": f}); c.checked = !!s[f]; return el("label", {class: "check"}, [c, el("span", {text})]); };
+  const preview = el("span", {class: "preview"});
+  const rm = el("button", {type: "button", class: "secondary small", text: "Entfernen"});
+  rm.addEventListener("click", () => box.remove());
+  box.append(el("div", {class: "head"}, [preview, rm]), el("div", {class: "row"}, [wT, wU]), el("div", {class: "row"}, [wS, wD]),
+    el("div", {class: "checks"}, [cb("insecure", "Zertifikat des Geräts nicht prüfen (selbstsigniert, z.B. Proxmox, NAS)"),
+                                  cb("rewrite_host", "Host-Header des Geräts senden (falls die Seite sonst nicht lädt)")]));
+  const upd = () => {
+    const d = $("domain").value.trim().toLowerCase() || "…";
+    preview.textContent = "→ https://" + (sub.value.trim() || slugify(title.value) || "…") + "." + d;
+  };
+  box._upd = upd;
+  $("services").appendChild(box);
+  upd();
+}
+
+function collect() {
+  const p = INFO.providers.find((x) => x.id === $("provider").value);
+  const credentials = {};
+  for (const k of p.keys) credentials[k] = $("cred_" + k).value;
+  const services = Array.from(document.querySelectorAll("#services .svc")).map((b) => {
+    const o = {}; b.querySelectorAll("[data-f]").forEach((i) => { o[i.dataset.f] = i.type === "checkbox" ? i.checked : i.value; }); return o;
+  }).filter((o) => o.title || o.url);
+  return {domain: $("domain").value, zone: $("zone").value, provider: p.id, credentials, acme_email: $("acme_email").value,
+          dns_auto_update: $("dns_auto_update").checked, interface: $("interface").value,
+          start_page: $("start_page").checked, start_title: $("start_title").value, services};
+}
+
+function showErrors(errors) {
+  document.querySelectorAll("[data-err], [data-e]").forEach((e) => { e.textContent = ""; });
+  let first = null;
+  const rows = Array.from(document.querySelectorAll("#services .svc")).filter((b) =>
+    Array.from(b.querySelectorAll("input[type=text]")).some((i) => i.value.trim() && ["title", "url"].includes(i.dataset.f)));
+  for (const [k, v] of Object.entries(errors)) {
+    const m = /^svc_(\d+)_(\w+)$/.exec(k);
+    const box = m ? (rows[+m[1]] && rows[+m[1]].querySelector(`[data-e="${m[2]}"]`)) : document.querySelector(`[data-err="${k}"]`);
+    if (box) { box.textContent = v; first = first || box; }
+  }
+  const n = Object.keys(errors).length;
+  $("form_error").textContent = n ? "Bitte die markierten Angaben prüfen." : "";
+  show("form_error", n > 0);
+  if (first) first.scrollIntoView({behavior: "smooth", block: "center"});
+}
+
+$("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("apply_btn").disabled = true;
+  try {
+    const data = collect();
+    const r = await api("/api/apply", data);
+    if (!r.ok) { showErrors(r.errors || {}); if (r.error) { $("form_error").textContent = r.error; show("form_error", true); } return; }
+    showErrors({});
+    startProgress(data);
+  } finally { $("apply_btn").disabled = false; }
+});
+
+/* ---------- Fortschritt ---------- */
+function startProgress(data) {
+  show("form", false); show("result", false); show("progress", true);
+  $("log").textContent = ""; logNext = 0; $("after").innerHTML = "";
+  $("run_status").innerHTML = '<div class="spinner"></div><span>Läuft …</span>';
+  poll(data);
+}
+async function poll(data) {
+  const r = await api("/api/progress?from=" + logNext);
+  if (r.lines.length) { const l = $("log"); l.textContent += r.lines.join("\n") + "\n"; l.scrollTop = l.scrollHeight; }
+  logNext = r.next;
+  if (r.status === "running") return setTimeout(() => poll(data), 1200);
+  const ok = r.status === "success";
+  $("run_status").innerHTML = ok ? "<span style='color:var(--ok)'>✔ Angewendet</span>" : "<span style='color:var(--err)'>✖ Fehlgeschlagen – siehe Ausgabe</span>";
+  const back = el("button", {type: "button", class: ok ? "secondary" : "", text: ok ? "Weitere Änderungen" : "Zurück und korrigieren"});
+  back.addEventListener("click", () => {
+    if (ok) { location.reload(); return; }   // Formular aus der gespeicherten Konfiguration neu aufbauen
+    show("progress", false); show("result", false); show("form", true);   // bei Fehler: Eingaben behalten
+  });
+  const quit = el("button", {type: "button", class: "secondary", text: "Beenden"});
+  quit.addEventListener("click", quitApp);
+  $("after").append(back, quit);
+  if (ok) showResult(data);
+}
+async function showResult(data) {
+  INFO = await api("/api/info");
+  const d = data.domain.trim().toLowerCase().replace(/\.$/, "");
+  const t = $("urls"); t.innerHTML = "";
+  const add = (name, url) => t.appendChild(el("tr", {}, [el("td", {text: name}), el("td", {}, [el("a", {href: url, target: "_blank", rel: "noopener", text: url})])]));
+  if (data.start_page) add("Startseite", "https://start." + d);
+  for (const s of data.services) add(s.title, "https://" + (s.subdomain.trim() || slugify(s.title)) + "." + d);
+  const notes = $("result_notes"); notes.innerHTML = "";
+  if (data.provider === "internal") {
+    const a = el("a", {href: "/root.crt", text: "Root-Zertifikat herunterladen"});
+    notes.appendChild(el("div", {class: "banner"}, [document.createTextNode("Eigene Zertifizierungsstelle: "), a,
+      document.createTextNode(" und auf allen Geräten als vertrauenswürdig installieren. (Erscheint nach dem ersten Aufruf einer Adresse.)")]));
+  }
+  show("result", true);
+}
+async function quitApp() {
+  try { await api("/api/shutdown", {}); } catch (e) { /* beendet */ }
+  for (const id of ["form", "progress", "result"]) show(id, false);
+  show("bye", true);
+}
+$("quit_btn").addEventListener("click", quitApp);
+
+// Fehlermeldung eines Feldes ausblenden, sobald es geändert wird
+document.addEventListener("input", (ev) => {
+  let n = ev.target.nextElementSibling;
+  while (n && !n.classList.contains("error")) n = n.nextElementSibling;
+  if (n) n.textContent = "";
+});
+
+(async () => { INFO = await api("/api/info"); build(); })();
+</script>
+</body>
+</html>

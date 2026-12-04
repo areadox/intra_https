@@ -1,0 +1,654 @@
+#!/usr/bin/env python3
+"""
+Interne HTTPS – Verwaltung
+
+Macht Geräte und Programme im Firmennetz (NAS, Drucker, Router, Proxmox, andere
+Server …) unter https://<name>.<domain> erreichbar – mit echtem Let's-Encrypt-
+Zertifikat über die DNS-API des Anbieters (kein offener Port nötig) und optional
+automatischem DNS-Update, wenn sich die IP des Servers ändert.
+
+Technik: Caddy im Docker-Container. Dieses Programm erzeugt aus config.json die
+Dateien für Caddy und Docker Compose und wendet sie an.
+
+  web.py serve  --port 8899    Weboberfläche (HTTPS, Einmal-Token) zum Verwalten
+  web.py apply                 config.json anwenden (ohne Oberfläche)
+  web.py status                Zustand der Container anzeigen
+
+Nur Python-Standardbibliothek. Läuft als root (schreibt nach /opt/interne-https
+und steuert Docker).
+"""
+
+import argparse
+import hmac
+import http.server
+import json
+import os
+import re
+import secrets
+import shutil
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http import cookies
+from urllib.parse import parse_qs, urlparse
+
+DATA_DIR = os.environ.get("INTERNE_HTTPS_DIR", "/opt/interne-https")
+CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# ---------------------------------------------------------------- Versionen
+CADDY_VERSION = "2.11.9"
+DDNS_MODULE = "github.com/mholt/caddy-dynamicdns@67d107a42c0279f6e6d58a6afe646745c8b44f78"
+
+PROVIDERS = {
+    # id: (Anzeigename, Go-Modul, Zugangsdaten, Caddyfile-Konfiguration, zusätzliche tls-Zeilen)
+    "cloudflare": ("Cloudflare", "github.com/caddy-dns/cloudflare@v0.2.4", ["CF_API_TOKEN"],
+                   "cloudflare {env.CF_API_TOKEN}", []),
+    "hetzner": ("Hetzner (Hetzner Console)", "github.com/caddy-dns/hetzner/v2@v2.0.1", ["HETZNER_API_TOKEN"],
+                "hetzner {env.HETZNER_API_TOKEN}", ["propagation_delay 30s"]),
+    "ionos": ("IONOS", "github.com/caddy-dns/ionos@v1.3.0", ["IONOS_API_TOKEN"],
+              "ionos {env.IONOS_API_TOKEN}", []),
+    "netcup": ("netcup", "github.com/caddy-dns/netcup@v1.0.0",
+               ["NETCUP_CUSTOMER_NUMBER", "NETCUP_API_KEY", "NETCUP_API_PASSWORD"],
+               "netcup {\n\tcustomer_number {env.NETCUP_CUSTOMER_NUMBER}\n\tapi_key {env.NETCUP_API_KEY}\n"
+               "\tapi_password {env.NETCUP_API_PASSWORD}\n}",
+               ["propagation_delay 600s", "propagation_timeout 900s"]),
+    "desec": ("deSEC", "github.com/caddy-dns/desec@v1.1.0", ["DESEC_TOKEN"],
+              "desec {\n\ttoken {env.DESEC_TOKEN}\n}", []),
+    "internal": ("Eigene Zertifizierungsstelle (ohne DNS-API)", None, [], None, []),
+}
+
+RE_DOMAIN = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+RE_SUB = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+RE_URL = re.compile(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?(/\S*)?$")
+RE_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+DEFAULT_CONFIG = {
+    "domain": "",
+    "zone": "",
+    "provider": "cloudflare",
+    "credentials": {},
+    "acme_email": "",
+    "dns_auto_update": True,
+    "interface": "",
+    "start_page": True,
+    "start_title": "",
+    "services": [],
+}
+
+
+# =========================================================== Hilfsfunktionen
+def default_route():
+    """(IP, Netzwerkkarte) der Standardroute."""
+    ip, iface = "", ""
+    try:
+        out = subprocess.run(["ip", "-4", "route", "get", "1.1.1.1"], capture_output=True, text=True,
+                             timeout=5).stdout.split()
+        if "src" in out:
+            ip = out[out.index("src") + 1]
+        if "dev" in out:
+            iface = out[out.index("dev") + 1]
+    except (OSError, subprocess.TimeoutExpired, IndexError):
+        pass
+    return ip, iface
+
+
+def ip_is_dynamic(ip):
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return any(f" {ip}/" in line and "dynamic" in line for line in out.splitlines())
+
+
+def slugify(text):
+    text = text.lower()
+    for a, b in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+        text = text.replace(a, b)
+    return re.sub(r"[^a-z0-9-]+", "-", text).strip("-")[:63] or "dienst"
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        with open(CONFIG_FILE) as f:
+            cfg.update(json.load(f))
+    except FileNotFoundError:
+        pass
+    return cfg
+
+
+def save_config(cfg):
+    os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
+    tmp = CONFIG_FILE + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, CONFIG_FILE)
+
+
+def zone_of(cfg):
+    return cfg.get("zone") or ".".join(cfg["domain"].split(".")[-2:])
+
+
+def ddns_record(cfg):
+    zone = zone_of(cfg)
+    return "*" if cfg["domain"] == zone else "*." + cfg["domain"][: -(len(zone) + 1)]
+
+
+def acme(cfg):
+    return cfg["provider"] != "internal"
+
+
+def ddns(cfg):
+    return acme(cfg) and bool(cfg.get("dns_auto_update"))
+
+
+def image_name(cfg):
+    if not acme(cfg):
+        return f"caddy:{CADDY_VERSION}"
+    return f"interne-https-caddy:{CADDY_VERSION}-{cfg['provider']}{'-ddns' if ddns(cfg) else ''}"
+
+
+def service_url(cfg, s):
+    return f"https://{s['subdomain']}.{cfg['domain']}"
+
+
+# ============================================================== Prüfung
+def validate(data, saved):
+    """Prüft Formulardaten -> (fehler, neue Konfiguration)."""
+    errors, cfg = {}, dict(DEFAULT_CONFIG)
+    domain = str(data.get("domain", "")).strip().lower().rstrip(".")
+    cfg["domain"] = domain
+    if not RE_DOMAIN.match(domain):
+        errors["domain"] = "Domain wie intern.firma.de angeben."
+    cfg["zone"] = str(data.get("zone", "")).strip().lower().rstrip(".")
+    if domain and cfg["zone"] and not (domain == cfg["zone"] or domain.endswith("." + cfg["zone"])):
+        errors["zone"] = "Die Domain muss in dieser Zone liegen."
+
+    provider = data.get("provider", "")
+    if provider not in PROVIDERS:
+        errors["provider"] = "Bitte auswählen."
+        provider = "internal"
+    cfg["provider"] = provider
+    creds = {}
+    for key in PROVIDERS[provider][2]:
+        value = str((data.get("credentials") or {}).get(key, "")).strip() or (saved.get("credentials") or {}).get(key, "")
+        if not value:
+            errors[f"cred_{key}"] = "Wird benötigt."
+        elif "'" in value or "\n" in value:
+            errors[f"cred_{key}"] = "Ungültige Zeichen."
+        creds[key] = value
+    cfg["credentials"] = creds
+
+    cfg["acme_email"] = str(data.get("acme_email", "")).strip()
+    if cfg["acme_email"] and not RE_EMAIL.match(cfg["acme_email"]):
+        errors["acme_email"] = "Ungültige E-Mail-Adresse."
+    cfg["dns_auto_update"] = bool(data.get("dns_auto_update")) and provider != "internal"
+    cfg["interface"] = str(data.get("interface", "")).strip()
+    cfg["start_page"] = bool(data.get("start_page"))
+    cfg["start_title"] = str(data.get("start_title", "")).strip()[:80]
+
+    services, subs = [], set()
+    if cfg["start_page"]:
+        subs.add("start")
+    for i, e in enumerate((data.get("services") or [])[:100]):
+        s = {"title": str(e.get("title", "")).strip()[:60], "url": str(e.get("url", "")).strip()}
+        if not s["title"]:
+            errors[f"svc_{i}_title"] = "Name fehlt."
+        if not RE_URL.match(s["url"]):
+            errors[f"svc_{i}_url"] = "Adresse wie http://192.168.1.20 oder https://192.168.1.5:8006 angeben."
+        s["subdomain"] = slugify(str(e.get("subdomain", "")).strip() or s["title"])
+        if not RE_SUB.match(s["subdomain"]):
+            errors[f"svc_{i}_subdomain"] = "Nur Kleinbuchstaben, Ziffern und Bindestrich."
+        elif s["subdomain"] in subs:
+            errors[f"svc_{i}_subdomain"] = "Schon vergeben" + (" (Startseite)" if s["subdomain"] == "start" else "") + "."
+        subs.add(s["subdomain"])
+        s["insecure"] = bool(e.get("insecure"))
+        s["rewrite_host"] = bool(e.get("rewrite_host"))
+        s["description"] = str(e.get("description", "")).strip()[:120]
+        services.append(s)
+    cfg["services"] = services
+    return errors, cfg
+
+
+# ============================================================ Dateien erzeugen
+def indent_block(text, tabs):
+    return text.replace("\n", "\n" + "\t" * tabs)
+
+
+def proxy_block(s, tabs=2):
+    t = "\t" * tabs
+    if not (s.get("insecure") or s.get("rewrite_host")):
+        return f"{t}reverse_proxy {s['url']}\n"
+    out = f"{t}reverse_proxy {s['url']} {{\n"
+    if s.get("rewrite_host"):
+        out += f"{t}\theader_up Host {{upstream_hostport}}\n"
+    if s.get("insecure"):
+        out += f"{t}\ttransport http {{\n{t}\t\ttls_insecure_skip_verify\n{t}\t}}\n"
+    return out + f"{t}}}\n"
+
+
+def render_caddyfile(cfg):
+    d = cfg["domain"]
+    sites = list(cfg["services"])
+    lines = ["# Erzeugt von interne-https – Änderungen bitte über die Weboberfläche bzw. config.json", ""]
+    if acme(cfg):
+        name, _mod, _keys, conf, extra = PROVIDERS[cfg["provider"]]
+        if cfg.get("acme_email"):
+            lines += ["{", f"\temail {cfg['acme_email']}", "}", ""]
+        lines += [f"*.{d} {{", "\ttls {", f"\t\tdns {indent_block(conf, 2)}", "\t\tresolvers 1.1.1.1 9.9.9.9"]
+        lines += [f"\t\t{x}" for x in extra]
+        lines += ["\t}", ""]
+        if cfg.get("start_page"):
+            lines += [f"\t@start host start.{d}", "\thandle @start {", "\t\troot * /srv/start", "\t\tfile_server", "\t}", ""]
+        for s in sites:
+            name_ = "s_" + s["subdomain"].replace("-", "_")
+            lines += [f"\t@{name_} host {s['subdomain']}.{d}", f"\thandle @{name_} {{"]
+            lines.append(proxy_block(s, 2).rstrip("\n"))
+            lines += ["\t}", ""]
+        lines += ["\t# unbekannte Subdomains abweisen", "\thandle {", "\t\tabort", "\t}", "}"]
+    else:
+        lines += ["{", "\tskip_install_trust", "}", ""]
+        if cfg.get("start_page"):
+            lines += [f"start.{d} {{", "\ttls internal", "\troot * /srv/start", "\tfile_server", "}", ""]
+        for s in sites:
+            lines += [f"{s['subdomain']}.{d} {{", "\ttls internal", proxy_block(s, 1).rstrip("\n"), "}", ""]
+    return "\n".join(lines) + "\n"
+
+
+def render_ddns(cfg, iface):
+    _n, _m, _k, conf, _e = PROVIDERS[cfg["provider"]]
+    return f"""# Erzeugt von interne-https: hält {ddns_record(cfg)}.{zone_of(cfg)} auf der IP von {iface}
+{{
+\tadmin off
+\tdynamic_dns {{
+\t\tprovider {indent_block(conf, 2)}
+\t\tdomains {{
+\t\t\t{zone_of(cfg)} {ddns_record(cfg)}
+\t\t}}
+\t\tip_source interface {iface}
+\t\t# private Adressen ausdrücklich erlauben (Standard wären nur öffentliche)
+\t\tinclude 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+\t\tversions ipv4
+\t\tcheck_interval 5m
+\t\tttl 5m
+\t}}
+}}
+"""
+
+
+def render_dockerfile(cfg):
+    mod = PROVIDERS[cfg["provider"]][1]
+    extra = f" \\\n    --with {DDNS_MODULE}" if ddns(cfg) else ""
+    return (f"# Caddy {CADDY_VERSION} mit DNS-Plugin für {cfg['provider']}\n"
+            f"FROM caddy:{CADDY_VERSION}-builder AS builder\n"
+            f"RUN xcaddy build v{CADDY_VERSION} --with {mod}{extra}\n\n"
+            f"FROM caddy:{CADDY_VERSION}\n"
+            f"COPY --from=builder /usr/bin/caddy /usr/bin/caddy\n")
+
+
+def render_compose(cfg):
+    img = image_name(cfg)
+    build = "    build:\n      context: ./build\n" if acme(cfg) else ""
+    out = f"""# Erzeugt von interne-https
+name: interne-https
+
+services:
+  caddy:
+{build}    image: {img}
+    container_name: interne-https-caddy
+    restart: unless-stopped
+    env_file:
+      - ./caddy.env
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./conf:/etc/caddy:ro
+      - ./data:/data
+      - ./config:/config
+      - ./start:/srv/start:ro
+"""
+    if ddns(cfg):
+        out += f"""
+  dyndns:
+    # gleiches Image, nur DNS-Update; im Netz des Servers, um dessen IP zu lesen
+{build}    image: {img}
+    container_name: interne-https-dyndns
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - caddy
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.ddns", "--adapter", "caddyfile"]
+    env_file:
+      - ./caddy.env
+    volumes:
+      - ./conf:/etc/caddy:ro
+      - ./ddns:/data
+"""
+    return out
+
+
+def render_start_page(cfg):
+    import html
+    title = html.escape(cfg.get("start_title") or "Dienste im Firmennetz")
+    tiles = "\n".join(
+        f'      <a class="tile" href="{html.escape(service_url(cfg, s))}"><b>{html.escape(s["title"])}</b>'
+        f'<small>{html.escape(s.get("description") or s["subdomain"] + "." + cfg["domain"])}</small></a>'
+        for s in cfg["services"]) or "      <p>Noch keine Dienste eingetragen.</p>"
+    return f"""<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+  :root {{ --bg:#f5f6f8; --card:#fff; --text:#1d2330; --muted:#5d6677; --line:#dde1e8; --accent:#2f6fde; }}
+  @media (prefers-color-scheme: dark) {{ :root {{ --bg:#14171c; --card:#1d2128; --text:#e6e9ef; --muted:#9aa3b2; --line:#313743; --accent:#6a9af2; }} }}
+  body {{ margin:0; background:var(--bg); color:var(--text); font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }}
+  main {{ max-width:900px; margin:0 auto; padding:32px 16px; }}
+  h1 {{ font-size:1.6rem; margin:0 0 20px; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:12px; }}
+  .tile {{ display:block; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; text-decoration:none; color:var(--text); }}
+  .tile:hover {{ border-color:var(--accent); }}
+  .tile b {{ display:block; color:var(--accent); font-size:1.05rem; }}
+  .tile small {{ color:var(--muted); word-break:break-all; }}
+</style></head>
+<body><main>
+  <h1>{title}</h1>
+  <div class="grid">
+{tiles}
+  </div>
+</main></body></html>
+"""
+
+
+def write_file(path, content, mode=0o644):
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(content)
+    os.replace(path + ".tmp", path)
+
+
+def generate(cfg):
+    """Schreibt alle Dateien. Rückgabe: Pfad der vorherigen Caddyfile-Sicherung (oder None)."""
+    for sub in ("conf", "data", "config", "start", "build", "ddns"):
+        os.makedirs(os.path.join(DATA_DIR, sub), exist_ok=True)
+    os.chmod(DATA_DIR, 0o700)
+    caddyfile = os.path.join(DATA_DIR, "conf", "Caddyfile")
+    backup = None
+    if os.path.exists(caddyfile):
+        backup = caddyfile + ".vorher"
+        shutil.copy2(caddyfile, backup)
+    write_file(caddyfile, render_caddyfile(cfg))
+    _ip, iface = default_route()
+    iface = cfg.get("interface") or iface or "eth0"
+    if ddns(cfg):
+        write_file(os.path.join(DATA_DIR, "conf", "Caddyfile.ddns"), render_ddns(cfg, iface))
+    if acme(cfg):
+        write_file(os.path.join(DATA_DIR, "build", "Dockerfile"), render_dockerfile(cfg))
+    env = "".join(f"{k}='{v}'\n" for k, v in cfg["credentials"].items())
+    write_file(os.path.join(DATA_DIR, "caddy.env"), "# Zugangsdaten des DNS-Anbieters\n" + env, 0o600)
+    write_file(os.path.join(DATA_DIR, "compose.yml"), render_compose(cfg))
+    write_file(os.path.join(DATA_DIR, "start", "index.html"), render_start_page(cfg))
+    return backup
+
+
+# ================================================================ Anwenden
+def run(cmd, log):
+    log(f"$ {' '.join(cmd)}")
+    proc = subprocess.Popen(cmd, cwd=DATA_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    for line in proc.stdout:
+        log(line.rstrip("\n"))
+    return proc.wait()
+
+
+def apply(cfg, log=print):
+    """Erzeugt die Dateien, baut/startet die Container und lädt Caddy neu. True bei Erfolg."""
+    if not shutil.which("docker"):
+        log("FEHLER: Docker ist nicht installiert.")
+        return False
+    log("Dateien erzeugen ...")
+    backup = generate(cfg)
+    compose = ["docker", "compose", "-f", os.path.join(DATA_DIR, "compose.yml")]
+    if acme(cfg):
+        log("Caddy mit DNS-Plugin bauen (beim ersten Mal einige Minuten) ...")
+    if run(compose + ["up", "-d", "--build", "--remove-orphans"], log) != 0:
+        log("FEHLER: Container konnten nicht gestartet werden.")
+        return False
+    log("Konfiguration prüfen und neu laden ...")
+    for _ in range(10):
+        rc = run(compose + ["exec", "-T", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
+                            "--adapter", "caddyfile"], log)
+        if rc == 0:
+            break
+        time.sleep(2)
+    if rc != 0:
+        log("FEHLER: Caddy hat die neue Konfiguration abgelehnt.")
+        if backup:
+            shutil.copy2(backup, os.path.join(DATA_DIR, "conf", "Caddyfile"))
+            run(compose + ["exec", "-T", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
+                           "--adapter", "caddyfile"], log)
+            log("Die vorherige Konfiguration wurde wiederhergestellt.")
+        return False
+    if ddns(cfg):
+        run(["docker", "restart", "interne-https-dyndns"], log)
+    run(compose + ["ps"], log)
+    log("Fertig.")
+    return True
+
+
+# =================================================================== Web
+class State:
+    lock = threading.Lock()
+    status = "idle"
+    lines = []
+    token = ""
+
+
+LAST = time.time()
+SHUTDOWN = threading.Event()
+
+
+def public_settings():
+    cfg = load_config()
+    ip, iface = default_route()
+    return {
+        "config": {**{k: v for k, v in cfg.items() if k != "credentials"},
+                   "credentials_saved": sorted(k for k, v in (cfg.get("credentials") or {}).items() if v)},
+        "providers": [{"id": k, "title": v[0], "keys": v[2]} for k, v in PROVIDERS.items()],
+        "server_ip": ip,
+        "interface": iface,
+        "ip_dynamic": ip_is_dynamic(ip) if ip else False,
+        "installed": os.path.exists(CONFIG_FILE),
+        "root_cert": os.path.exists(root_cert_path()),
+        "status": State.status,
+    }
+
+
+def root_cert_path():
+    return os.path.join(DATA_DIR, "data", "caddy", "pki", "authorities", "local", "root.crt")
+
+
+def apply_in_background(cfg):
+    def log(line):
+        with State.lock:
+            State.lines.append(line)
+    with State.lock:
+        State.status, State.lines = "running", []
+    ok = False
+    try:
+        save_config(cfg)
+        ok = apply(cfg, log)
+    except Exception as exc:  # noqa: BLE001 – Fehler im Browser anzeigen statt abzustürzen
+        log(f"FEHLER: {exc}")
+    with State.lock:
+        State.status = "success" if ok else "failed"
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "interne-https"
+    sys_version = ""
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False)
+        data = body.encode() if isinstance(body, str) else body
+        self.send_response(code)
+        for k, v in {"Content-Type": ctype, "Content-Length": str(len(data)), "Cache-Control": "no-store",
+                     "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+                     "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                                "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+                     **(extra or {})}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authorized(self):
+        c = cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        value = c["ih_token"].value if "ih_token" in c else ""
+        return hmac.compare_digest(value.encode(), State.token.encode())
+
+    def deny(self):
+        time.sleep(1)
+        self.send(403, "<!doctype html><meta charset=utf-8><p style='font-family:system-ui;margin:3rem'>"
+                       "Kein Zugriff – bitte den Link mit <code>?token=…</code> aus dem Terminal öffnen.</p>",
+                  "text/html; charset=utf-8")
+
+    def do_GET(self):
+        global LAST
+        LAST = time.time()
+        url = urlparse(self.path)
+        if url.path == "/":
+            token = parse_qs(url.query).get("token", [""])[0]
+            if token:
+                if hmac.compare_digest(token.encode(), State.token.encode()):
+                    return self.send(303, "", extra={
+                        "Location": "/", "Set-Cookie": f"ih_token={State.token}; Path=/; Secure; HttpOnly; SameSite=Strict"})
+                return self.deny()
+            if not self.authorized():
+                return self.deny()
+            with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
+                return self.send(200, f.read(), "text/html; charset=utf-8")
+        if not self.authorized():
+            return self.deny()
+        if url.path == "/api/info":
+            return self.send(200, public_settings())
+        if url.path == "/api/progress":
+            start = int(parse_qs(url.query).get("from", ["0"])[0] or 0)
+            with State.lock:
+                return self.send(200, {"status": State.status, "lines": State.lines[start:], "next": len(State.lines)})
+        if url.path == "/root.crt" and os.path.exists(root_cert_path()):
+            with open(root_cert_path(), "rb") as f:
+                return self.send(200, f.read(), "application/x-x509-ca-cert",
+                                 {"Content-Disposition": 'attachment; filename="interne-https-root.crt"'})
+        self.send(404, {"error": "nicht gefunden"})
+
+    def do_POST(self):
+        global LAST
+        LAST = time.time()
+        origin = self.headers.get("Origin")
+        if not self.authorized() or (origin and urlparse(origin).netloc != self.headers.get("Host", "")):
+            return self.deny()
+        path = urlparse(self.path).path
+        if path == "/api/shutdown":
+            self.send(200, {"ok": True})
+            SHUTDOWN.set()
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length > 200_000:
+                raise ValueError
+            data = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            return self.send(400, {"error": "Ungültige Anfrage"})
+        if path == "/api/apply":
+            with State.lock:
+                if State.status == "running":
+                    return self.send(409, {"error": "Läuft bereits"})
+            errors, cfg = validate(data, load_config())
+            if errors:
+                return self.send(200, {"ok": False, "errors": errors})
+            threading.Thread(target=apply_in_background, args=(cfg,), daemon=True).start()
+            return self.send(200, {"ok": True})
+        self.send(404, {"error": "nicht gefunden"})
+
+
+def serve(port):
+    State.token = secrets.token_urlsafe(24)
+    ip, _ = default_route()
+    tmp = tempfile.mkdtemp(prefix="ih-")
+    try:
+        cert, key = os.path.join(tmp, "c.pem"), os.path.join(tmp, "k.pem")
+        san = "subjectAltName=DNS:localhost,IP:127.0.0.1" + (f",IP:{ip}" if ip else "")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj",
+                        "/CN=interne-https", "-addext", san, "-keyout", key, "-out", cert],
+                       check=True, capture_output=True)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(cert, key)
+        server = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
+        server.daemon_threads = True
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    print("\n" + "=" * 74)
+    print(" INTERNE HTTPS – Verwaltung im Browser öffnen:\n")
+    print(f"   https://{ip or '<IP-dieses-Servers>'}:{port}/?token={State.token}\n")
+    print(" Zertifikatswarnung des Browsers bestätigen (nur diese Verwaltungsseite).")
+    print(" Beenden: im Browser auf 'Beenden' oder hier Strg+C.")
+    print("=" * 74, flush=True)
+
+    def watchdog():
+        while not SHUTDOWN.wait(10):
+            if time.time() - LAST > 3600 and State.status != "running":
+                print("60 Minuten keine Aktivität – Verwaltung wird beendet.", flush=True)
+                break
+        time.sleep(1)
+        server.shutdown()
+
+    threading.Thread(target=watchdog, daemon=True).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    server.server_close()
+    print("Verwaltung beendet.", flush=True)
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("serve")
+    s.add_argument("--port", type=int, default=8899)
+    sub.add_parser("apply")
+    sub.add_parser("status")
+    args = p.parse_args()
+    if args.cmd == "serve":
+        return serve(args.port)
+    if args.cmd == "apply":
+        if not os.path.exists(CONFIG_FILE):
+            print(f"Keine Konfiguration gefunden ({CONFIG_FILE}). Bitte zuerst über die Weboberfläche einrichten.")
+            return 1
+        errors, cfg = validate(load_config(), load_config())
+        if errors:
+            print("Fehler in config.json:")
+            for k, v in errors.items():
+                print(f"  {k}: {v}")
+            return 1
+        save_config(cfg)
+        return 0 if apply(cfg) else 1
+    if args.cmd == "status":
+        return subprocess.call(["docker", "compose", "-f", os.path.join(DATA_DIR, "compose.yml"), "ps"])
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

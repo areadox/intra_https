@@ -1,0 +1,112 @@
+# Interne HTTPS
+
+Macht Geräte und Programme im Firmennetz unter **`https://name.intern.firma.de`** erreichbar, zum Beispiel:
+- NAS, Drucker, Router
+- **Proxmox**
+- andere Server
+
+Die Adressen bekommen ein **gültiges Let's-Encrypt-Zertifikat**, ohne Browser-Warnung, ohne offenen Port im Router und ohne feste IP. Verwaltet wird alles über eine **Weboberfläche**.
+
+Das Projekt ist eigenständig. Es braucht nur Docker, das bei Bedarf automatisch installiert wird.
+
+## So funktioniert es
+
+```
+Browser ──https://proxmox.intern.firma.de──▶ Caddy (dieser Server) ──▶ https://192.168.1.5:8006
+                                               │
+                    Zertifikat per DNS-API ◀───┘  (Let's Encrypt prüft über einen DNS-Eintrag,
+                                                   nicht über eine Verbindung zum Server)
+```
+
+- **Caddy** nimmt alle Aufrufe an und leitet sie an das jeweilige Gerät weiter. Das Wildcard-Zertifikat für `*.intern.firma.de` holt es über die API deines DNS-Anbieters. Dafür muss der Server nicht aus dem Internet erreichbar sein.
+- **Automatisches DNS-Update (optional):** Alle 5 Minuten wird die IP des Servers geprüft und der DNS-Eintrag `*.intern.firma.de` beim Anbieter darauf gesetzt. Deshalb ist keine feste IP nötig.
+- **Startseite (optional)** unter `https://start.intern.firma.de` mit Links zu allen Diensten.
+
+## Voraussetzungen
+
+- Debian oder Ubuntu (VM oder Proxmox-Container), 1 CPU, 512 MB RAM, 2 GB Platz
+- Eine **eigene Domain** bei einem DNS-Anbieter mit API:
+
+  | Anbieter | Zugangsdaten |
+  |---|---|
+  | Cloudflare | API-Token mit „Zone → DNS → Bearbeiten“ |
+  | Hetzner | API-Token aus der **Hetzner Console** (Projekt → Sicherheit → API-Tokens, Lesen & Schreiben). Die DNS-Zone muss in der Console angelegt sein. |
+  | IONOS | API-Schlüssel (`präfix.geheimnis`) |
+  | netcup | Kundennummer, API-Key, API-Passwort |
+  | deSEC | Token |
+
+  Ohne DNS-API, z. B. bei Strato, gibt es die Option **„Eigene Zertifizierungsstelle“**. Dann muss das Root-Zertifikat auf allen Geräten installiert werden.
+- **Ports 80 und 443** müssen auf dem Server frei sein. Nicht zusammen mit dem Docker-Stack aus diesem Repository auf demselben Server betreiben, denn der bringt sein eigenes Caddy mit.
+
+## Installation
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/areadox/Skripte/main/interne-https/install.sh | sudo bash
+```
+
+Der Befehl aktualisiert das System, installiert git, holt das Repository nach `/opt/skripte` und installiert Docker. Danach erscheint im Terminal ein Link zur Verwaltung, z. B. `https://192.168.1.10:8899/?token=…`. Den öffnest du im Browser und bestätigst einmal die Zertifikatswarnung, die gilt nur für die Verwaltungsseite.
+
+Oder Schritt für Schritt:
+
+```bash
+sudo apt update && sudo apt full-upgrade -y && sudo apt install -y git
+```
+```bash
+sudo git clone https://github.com/areadox/Skripte.git /opt/skripte
+```
+```bash
+sudo /opt/skripte/interne-https/interne-https.sh
+```
+
+## Einrichten (Beispiel mit Hetzner)
+
+1. **Hetzner Console:** Projekt anlegen → *DNS* → Zone `auto-wilde.eu` anlegen. Liegt die Domain bei einem anderen Anbieter, trägst du dort die Nameserver von Hetzner ein. Vorher die vorhandenen Einträge (Website, MX) in die Hetzner-Zone übernehmen.
+2. Im selben Projekt unter *Sicherheit → API-Tokens* ein Token mit **Lesen & Schreiben** erstellen.
+3. In der Verwaltung:
+   - **Domain:** `intern.auto-wilde.eu`
+   - **Anbieter:** Hetzner, dazu das Token
+   - Haken bei **„DNS-Eintrag automatisch …“**
+4. **Dienste** eintragen, z. B. Proxmox mit Adresse `https://192.168.1.5:8006` und Haken bei „Zertifikat des Geräts nicht prüfen“. Daraus wird `https://proxmox.intern.auto-wilde.eu`.
+5. **Speichern und anwenden.** Beim ersten Mal wird Caddy mit dem DNS-Plugin gebaut, das dauert 2–5 Minuten. Das Zertifikat kommt danach im Hintergrund, bei netcup kann das bis zu 15 Minuten dauern.
+6. **Fritzbox und andere Router mit DNS-Rebind-Schutz:** Unter *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz* trägst du `intern.auto-wilde.eu` als Ausnahme ein. Sonst lösen die Namen im Netz nicht auf.
+
+## Später ändern
+
+```bash
+sudo /opt/skripte/interne-https/interne-https.sh
+```
+
+Die Verwaltung öffnet sich wieder mit den gespeicherten Einstellungen. Gespeicherte Zugangsdaten bleiben erhalten, wenn das Feld leer bleibt. Nach 60 Minuten ohne Aktivität beendet sie sich selbst.
+
+**Ohne Weboberfläche:** `/opt/interne-https/config.json` bearbeiten und anwenden:
+
+```bash
+sudo /opt/skripte/interne-https/interne-https.sh apply
+```
+
+```json
+"services": [
+  { "title": "Proxmox", "url": "https://192.168.1.5:8006", "subdomain": "proxmox", "insecure": true },
+  { "title": "Drucker", "url": "http://192.168.1.30", "rewrite_host": true, "description": "1. OG" }
+]
+```
+
+Lehnt Caddy eine neue Konfiguration ab, bleibt die vorherige aktiv.
+
+## Hinweise
+
+- **Proxmox** und andere Geräte mit selbstsigniertem Zertifikat: Haken bei *„Zertifikat des Geräts nicht prüfen“* setzen. Die Konsole (noVNC) funktioniert durch Caddy.
+- **Seite lädt nicht oder leitet falsch um:** Haken bei *„Host-Header des Geräts senden“* setzen. Manche Geräte erwarten ihren eigenen Namen bzw. ihre IP.
+- **Datenschutz:** Der Eintrag `*.intern.firma.de → 192.168.x.x` steht im öffentlichen DNS. Von außen erreicht darüber niemand etwas. Durch das Wildcard-Zertifikat erscheinen die einzelnen Namen auch nicht in öffentlichen Zertifikatslogs.
+- **Feste IP:** Ohne automatisches DNS-Update muss die IP des Servers fest sein. Reservier sie im Router für den Server.
+- **Kontrolle:**
+  ```bash
+  sudo /opt/skripte/interne-https/interne-https.sh status
+  ```
+  ```bash
+  sudo docker logs interne-https-caddy
+  ```
+  ```bash
+  sudo docker logs interne-https-dyndns
+  ```
+- **Sichern:** Alles Wichtige liegt in `/opt/interne-https`. Die Datei `config.json` enthält das API-Token und ist nur für root lesbar.
