@@ -414,7 +414,7 @@ def apply(cfg, log=print):
     backup = generate(cfg)
     compose = ["docker", "compose", "-f", os.path.join(DATA_DIR, "compose.yml")]
     if acme(cfg):
-        log("Caddy mit DNS-Plugin bauen (beim ersten Mal einige Minuten) ...")
+        log("Caddy mit DNS-Plugin bauen (beim ersten Mal 3-10 Minuten; der Schritt 'go build' zeigt lange keine Ausgabe) ...")
     if run(compose + ["up", "-d", "--build", "--remove-orphans"], log) != 0:
         log("FEHLER: Container konnten nicht gestartet werden.")
         return False

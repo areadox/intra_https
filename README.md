@@ -24,7 +24,8 @@ Browser ──https://proxmox.intern.firma.de──▶ Caddy (dieser Server) ─
 
 ## Voraussetzungen
 
-- Debian oder Ubuntu (VM oder Proxmox-Container), 1 CPU, 512 MB RAM, 2 GB Platz
+- Debian oder Ubuntu (VM oder Proxmox-Container), 1–2 CPU, 4 GB Platz
+- **RAM:** **2 GB während der Einrichtung**, weil Caddy beim ersten Anwenden mit dem DNS-Plugin kompiliert wird. Danach reichen 512 MB, Caddy selbst braucht etwa 50 MB. Im Proxmox-Container lässt sich der Speicher im laufenden Betrieb ändern.
 - Eine **eigene Domain** bei einem DNS-Anbieter mit API:
 
   | Anbieter | Zugangsdaten |
@@ -67,7 +68,7 @@ sudo /opt/skripte/interne-https/interne-https.sh
    - **Anbieter:** Hetzner, dazu das Token
    - Haken bei **„DNS-Eintrag automatisch …“**
 4. **Dienste** eintragen, z. B. Proxmox mit Adresse `https://192.168.1.5:8006` und Haken bei „Zertifikat des Geräts nicht prüfen“. Daraus wird `https://proxmox.intern.auto-wilde.eu`.
-5. **Speichern und anwenden.** Beim ersten Mal wird Caddy mit dem DNS-Plugin gebaut, das dauert 2–5 Minuten. Das Zertifikat kommt danach im Hintergrund, bei netcup kann das bis zu 15 Minuten dauern.
+5. **Speichern und anwenden.** Beim ersten Mal wird Caddy mit dem DNS-Plugin gebaut, das dauert 3–10 Minuten, mit einem CPU-Kern auch länger. Der letzte Schritt `go build …` zeigt dabei minutenlang keine Ausgabe, das ist normal. Das Zertifikat kommt danach im Hintergrund, bei netcup kann das bis zu 15 Minuten dauern.
 6. **Fritzbox und andere Router mit DNS-Rebind-Schutz:** Unter *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz* trägst du `intern.auto-wilde.eu` als Ausnahme ein. Sonst lösen die Namen im Netz nicht auf.
 
 ## Später ändern
@@ -95,6 +96,7 @@ Lehnt Caddy eine neue Konfiguration ab, bleibt die vorherige aktiv.
 
 ## Hinweise
 
+- **Einrichtung bleibt bei `go build …` stehen:** Meist läuft der Build noch, dann einfach warten. Wenn es zu lange dauert, mit `top` nachsehen, ob ein Prozess `go` oder `compile` arbeitet. Mit `dmesg | grep -i "out of memory"` siehst du, ob der Speicher ausgegangen ist. In dem Fall dem Container 2 GB RAM geben und erneut anwenden.
 - **Proxmox** und andere Geräte mit selbstsigniertem Zertifikat: Haken bei *„Zertifikat des Geräts nicht prüfen“* setzen. Die Konsole (noVNC) funktioniert durch Caddy.
 - **Seite lädt nicht oder leitet falsch um:** Haken bei *„Host-Header des Geräts senden“* setzen. Manche Geräte erwarten ihren eigenen Namen bzw. ihre IP.
 - **Datenschutz:** Der Eintrag `*.intern.firma.de → 192.168.x.x` steht im öffentlichen DNS. Von außen erreicht darüber niemand etwas. Durch das Wildcard-Zertifikat erscheinen die einzelnen Namen auch nicht in öffentlichen Zertifikatslogs.

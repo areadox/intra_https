@@ -116,13 +116,14 @@
     <div class="actions">
       <button type="submit" id="apply_btn">Speichern und anwenden</button>
       <button type="button" class="secondary" id="quit_btn">Beenden</button>
-      <span class="hint">Beim ersten Mal 2–5 Minuten (Caddy wird mit DNS-Plugin gebaut).</span>
+      <span class="hint">Beim ersten Mal 3–10 Minuten (Caddy wird mit DNS-Plugin gebaut, braucht ca. 2 GB RAM).</span>
     </div>
   </form>
 
   <section id="progress" class="card hidden">
     <h2>Anwenden</h2>
     <div class="status" id="run_status"><div class="spinner"></div><span>Läuft …</span></div>
+    <p class="hint" id="run_info"></p>
     <pre class="log" id="log"></pre>
     <div class="actions" id="after" style="margin-top:12px"></div>
   </section>
@@ -142,7 +143,7 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-let INFO = null, logNext = 0;
+let INFO = null, logNext = 0, RUN_START = 0, LAST_LINE = 0;
 
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
@@ -294,13 +295,26 @@ function startProgress(data) {
   show("form", false); show("result", false); show("progress", true);
   $("log").textContent = ""; logNext = 0; $("after").innerHTML = "";
   $("run_status").innerHTML = '<div class="spinner"></div><span>Läuft …</span>';
+  RUN_START = Date.now(); LAST_LINE = Date.now();
   poll(data);
 }
 async function poll(data) {
   const r = await api("/api/progress?from=" + logNext);
-  if (r.lines.length) { const l = $("log"); l.textContent += r.lines.join("\n") + "\n"; l.scrollTop = l.scrollHeight; }
+  if (r.lines.length) { const l = $("log"); l.textContent += r.lines.join("\n") + "\n"; l.scrollTop = l.scrollHeight; LAST_LINE = Date.now(); }
   logNext = r.next;
-  if (r.status === "running") return setTimeout(() => poll(data), 1200);
+  if (r.status === "running") {
+    const sec = Math.round((Date.now() - RUN_START) / 1000), quiet = Math.round((Date.now() - LAST_LINE) / 1000);
+    let txt = "Laufzeit: " + Math.floor(sec / 60) + " min " + (sec % 60) + " s";
+    if (quiet > 30 && $("log").textContent.includes("go build")) {
+      txt += " – Caddy wird kompiliert, das dauert einige Minuten ohne Ausgabe. Das ist normal. "
+           + "Falls es länger als 20 Minuten dauert: auf dem Server mit „top“ prüfen und dem Container ggf. 2 GB RAM geben.";
+    } else if (quiet > 60) {
+      txt += " – seit " + quiet + " s keine neue Ausgabe, läuft aber noch.";
+    }
+    $("run_info").textContent = txt;
+    return setTimeout(() => poll(data), 1200);
+  }
+  $("run_info").textContent = "";
   const ok = r.status === "success";
   $("run_status").innerHTML = ok ? "<span style='color:var(--ok)'>✔ Angewendet</span>" : "<span style='color:var(--err)'>✖ Fehlgeschlagen – siehe Ausgabe</span>";
   const back = el("button", {type: "button", class: ok ? "secondary" : "", text: ok ? "Weitere Änderungen" : "Zurück und korrigieren"});
