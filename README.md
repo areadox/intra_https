@@ -102,6 +102,16 @@ Die Antwort muss die IP des Servers sein.
 
 Läuft im Netz schon ein **Pi-hole**, kann er die internen Namen gleich mit beantworten. Pi-hole bleibt dann der DNS-Server für alle Geräte, filtert weiter Werbung und kennt zusätzlich alle Adressen unter deiner internen Domain. Das gilt auch für Dienste, die du später einträgst.
 
+### Automatisch (Pi-hole ab Version 6, empfohlen)
+
+1. Im Pi-hole unter *Settings → Web interface / API → „Configure app password“* ein **App-Passwort** erzeugen.
+2. In der Verwaltung von Interne HTTPS **„Pi-hole im Netz“** wählen und die Adresse des Pi-hole (z. B. `http://192.168.0.10`) und das App-Passwort eintragen.
+3. **Speichern und anwenden.**
+
+Das Tool trägt die Zeile `address=/<Domain>/<IP dieses Servers>` selbst in Pi-hole ein. Ein Timer prüft alle 5 Minuten, ob die IP noch stimmt, und passt die Zeile bei Bedarf an. Eine feste IP ist deshalb nicht nötig. Beim Umstellen auf eine andere Variante, beim Domainwechsel oder beim Deinstallieren wird die Zeile wieder entfernt. Andere Einträge in Pi-hole bleiben unverändert. Im Router muss der **Pi-hole** als DNS-Server eingetragen sein, siehe Schritt 2 unten.
+
+### Von Hand (auch Pi-hole v5)
+
 Die Beispiele verwenden die Domain `intranet.areadox.de` und die Server-IP `192.168.0.47`. Setz deine eigenen Werte ein.
 
 **1. In Pi-hole eine Zeile ergänzen:**
@@ -133,6 +143,24 @@ Oben muss die IP des Pi-hole stehen, als Antwort `192.168.0.47`.
 - **Welche Variante in der Verwaltung?** Für Pi-hole passt „Nur internes DNS“, so entsteht kein öffentlicher Eintrag. Der eingebaute DNS-Server wird dann nicht mehr gebraucht, schadet aber nicht, wenn er weiterläuft.
 - **Bei Ausfall:** Ist dieser Server einmal aus, funktioniert das restliche Internet im Netz über Pi-hole weiter. Nur die internen Adressen sind dann nicht erreichbar.
 - **Feste IP:** Die IP dieses Servers steht fest in der Pi-hole-Zeile. Sie muss deshalb im Router fest reserviert sein. Ändert sie sich, die Zeile in Pi-hole anpassen.
+
+## Mit dem Docker-Stack aus diesem Repository verbinden
+
+Läuft der **Docker-Stack** auf einem anderen Server, z. B. einem eigenen Proxmox-Container, kann Interne HTTPS dessen Dienste per HTTPS bereitstellen. Dann braucht der Stack keine eigene Domain und kein eigenes Zertifikat.
+
+1. **Im Docker-Stack** (`sudo ./Docker_stack.sh --web`):
+   - bei der Domain nichts eintragen
+   - stattdessen **„HTTPS stellt ein anderer Server bereit“** ankreuzen
+   - die Domain von Interne HTTPS eintragen (z. B. `intranet.areadox.de`), optional die IP des Interne-HTTPS-Servers
+   - Hilfeseite eingeschaltet lassen
+
+   Dadurch kennen Paperless und Vaultwarden ihre HTTPS-Adressen, und Hilfeseite, Heimdall-Kacheln und Zugangsdatenblatt zeigen die richtigen Links. AdGuard bzw. Pi-hole im Stack lösen die Domain auf den Interne-HTTPS-Server auf.
+2. **In Interne HTTPS:** Unter *Dienste* auf **„Dienste aus Docker-Stack übernehmen …“** klicken und die IP des Stack-Servers eingeben, z. B. `192.168.0.30`. Alle Dienste werden mit den passenden Einstellungen übernommen, auch die Optionen für Zertifikat und Host-Header. Bringt der Stack Heimdall mit, wird Heimdall die Startseite unter `start.<domain>`.
+3. **Speichern und anwenden.**
+
+Kommen im Stack später Dienste dazu, klickst du in Interne HTTPS erneut auf „übernehmen“. Bereits vorhandene Dienste werden dabei übersprungen.
+
+> Das zentrale Login (Authelia) des Stacks funktioniert in dieser Variante nicht, denn es braucht die eigene Domain im Stack.
 
 ## Später ändern
 

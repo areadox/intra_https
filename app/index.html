@@ -91,7 +91,24 @@
           <small>Ein kleiner DNS-Server hier beantwortet <code>*.&lt;Domain&gt;</code> mit der IP dieses Servers und
           leitet alles andere an den Router weiter. Das HTTPS-Zertifikat kommt trotzdem über den DNS-Anbieter.
           Braucht eine <b>feste IP</b> und eine Einstellung im Router.</small></span></label>
+      <label class="check"><input type="radio" name="dns_mode" value="pihole">
+        <span>Pi-hole im Netz – kein öffentlicher Eintrag
+          <small>Trägt <code>*.&lt;Domain&gt;</code> → IP dieses Servers automatisch in deinen Pi-hole (ab Version 6) ein
+          und passt den Eintrag alle 5 Minuten an die aktuelle IP an. Wird beim Umstellen oder Deinstallieren wieder
+          entfernt. Pi-hole bleibt der DNS-Server für alle Geräte.</small></span></label>
       <div class="error" data-err="dns_mode"></div>
+      <div id="pihole_opts" class="hidden">
+        <label class="field" for="pihole_url">Adresse des Pi-hole</label>
+        <input type="text" id="pihole_url" placeholder="z.B. http://192.168.0.10">
+        <div class="error" data-err="pihole_url"></div>
+        <label class="field" for="pihole_password">App-Passwort des Pi-hole</label>
+        <input type="password" id="pihole_password" autocomplete="new-password">
+        <p class="hint">Im Pi-hole unter <i>Settings → Web interface / API → „Configure app password“</i> erzeugen
+          (alternativ das Admin-Passwort).</p>
+        <div class="error" data-err="pihole_password"></div>
+        <div class="banner">Im Router muss der <b>Pi-hole</b> als DNS-Server eingetragen sein (Fritzbox:
+          „Lokaler DNS-Server“ = IP des Pi-hole). Den DNS-Rebind-Schutz braucht es dann nicht.</div>
+      </div>
       <div id="local_opts" class="hidden">
         <label class="field" for="local_ip">IP dieses Servers (muss fest sein)</label>
         <input type="text" id="local_ip" inputmode="decimal">
@@ -127,7 +144,19 @@
       <h2>2. Dienste</h2>
       <p class="hint" style="margin-top:0">Jedes Gerät bzw. Programm mit seiner Adresse im Netz eintragen.</p>
       <div id="services"></div>
-      <button type="button" class="secondary" id="svc_add">+ Dienst hinzufügen</button>
+      <div class="actions">
+        <button type="button" class="secondary" id="svc_add">+ Dienst hinzufügen</button>
+        <button type="button" class="secondary" id="stack_btn">Dienste aus Docker-Stack übernehmen …</button>
+      </div>
+      <div id="stack_box" class="banner hidden">
+        <label class="field" for="stack_addr" style="margin-top:0">Adresse des Servers mit dem Docker-Stack</label>
+        <input type="text" id="stack_addr" placeholder="z.B. 192.168.0.30  (Port 8082 wird ergänzt)">
+        <p class="hint">Der Stack muss ohne eigene Domain laufen, mit eingeschalteter Hilfeseite. Bei „HTTPS über
+          externen Proxy“ dort diese Domain eintragen, damit Paperless und Vaultwarden die Adressen kennen.</p>
+        <div class="error" id="stack_err"></div>
+        <div class="actions" style="margin-top:8px"><button type="button" id="stack_load">Übernehmen</button>
+          <span class="hint" id="stack_info"></span></div>
+      </div>
     </section>
 
     <section class="card">
@@ -203,6 +232,8 @@ function build() {
   $("upstream_dns").value = c.upstream_dns || INFO.gateway || "";
   document.querySelectorAll("input[name=dns_mode]").forEach((r) => r.addEventListener("change", update));
   $("local_ip").addEventListener("input", update);
+  $("pihole_url").value = c.pihole_url || "";
+  if (c.pihole_password_saved) $("pihole_password").placeholder = "gespeichert – leer lassen zum Behalten";
   $("zone").value = c.zone || "";
   $("interface").value = c.interface || "";
   $("interface").placeholder = INFO.interface ? "automatisch: " + INFO.interface : "";
@@ -214,6 +245,8 @@ function build() {
   $("provider").addEventListener("change", () => { buildCreds(); update(); });
   for (const id of ["domain", "start_page", "zone"]) $(id).addEventListener("input", update);
   $("svc_add").addEventListener("click", () => addService());
+  $("stack_btn").addEventListener("click", () => { show("stack_box", true); $("stack_addr").focus(); });
+  $("stack_load").addEventListener("click", importStack);
   buildCreds(); update();
   show("loading", false); show("form", true);
 }
@@ -245,7 +278,8 @@ function update() {
   let modeEl = document.querySelector("input[name=dns_mode]:checked");
   if (internal && modeEl && modeEl.value === "auto") { document.querySelector("input[name=dns_mode][value=manual]").checked = true; modeEl = null; }
   const mode = (document.querySelector("input[name=dns_mode]:checked") || {value: "manual"}).value;
-  const auto = mode === "auto", local = mode === "local";
+  const auto = mode === "auto", local = mode === "local", pihole = mode === "pihole";
+  show("pihole_opts", pihole);
   // Hauptdomain statt Subdomain? (Zone = letzte zwei Teile bzw. eingetragene Zone)
   const zone = $("zone").value.trim().toLowerCase() || d.split(".").slice(-2).join(".");
   const apex = d.includes(".") && d === zone;
@@ -257,9 +291,9 @@ function update() {
       : "Tipp: Besser eine Subdomain wie intern." + d + " verwenden. Mit der Hauptdomain zeigt *." + d + " auf das interne Netz – jede Subdomain ohne eigenen Eintrag (z.B. Tippfehler) landet dann hier.";
   }
   show("local_opts", local);
-  show("rebind", !local);
+  show("rebind", !local && !pihole);
   $("local_ip_hint").textContent = $("local_ip").value || "diese IP";
-  show("dns_banner", !local);
+  show("dns_banner", !local && !pihole);
   $("dns_banner").classList.toggle("ok", auto);
   $("dns_banner").innerHTML = "";
   if (auto) {
@@ -301,6 +335,47 @@ function addService(s = {}) {
   upd();
 }
 
+async function importStack() {
+  $("stack_err").textContent = ""; $("stack_info").textContent = "Lade …";
+  const r = await api("/api/import-stack", {address: $("stack_addr").value});
+  $("stack_info").textContent = "";
+  if (!r.ok) { $("stack_err").textContent = r.error; return; }
+  const existing = new Set(Array.from(document.querySelectorAll("#services .svc")).map((b) => {
+    const sub = b.querySelector("[data-f=subdomain]").value.trim(), t = b.querySelector("[data-f=title]").value.trim();
+    return sub || slugify(t);
+  }).filter((x) => x));
+  // leere Zeile entfernen
+  document.querySelectorAll("#services .svc").forEach((b) => {
+    if (!b.querySelector("[data-f=title]").value.trim() && !b.querySelector("[data-f=url]").value.trim()) b.remove();
+  });
+  // Bringt der Stack Heimdall unter "start" mit, übernimmt Heimdall die Startseite (Links im Stack passen dann)
+  let startNote = "";
+  if ($("start_page").checked && r.services.some((sv) => sv.subdomain === "start") && !existing.has("start")) {
+    $("start_page").checked = false; update();
+    startNote = " Die eigene Startseite wurde abgeschaltet – Heimdall aus dem Stack ist jetzt die Startseite (start." + ($("domain").value.trim() || "…") + ").";
+  }
+  if ($("start_page").checked) existing.add("start");   // eigene Startseite
+  let added = 0, skipped = 0, renamed = [];
+  for (const sv of r.services) {
+    let sub = sv.subdomain || slugify(sv.title);
+    if (existing.has(sub)) {
+      const alt = slugify(sv.title);
+      // schon übernommen (gleiche Adresse)? -> überspringen; sonst unter dem Namen des Dienstes anlegen
+      const same = Array.from(document.querySelectorAll("#services [data-f=url]")).some((i) => i.value.trim() === sv.url);
+      if (same || existing.has(alt)) { skipped++; continue; }
+      renamed.push(sv.title + " → " + alt); sub = alt;
+    }
+    addService(Object.assign({}, sv, {subdomain: sub})); existing.add(sub); added++;
+  }
+  let msg = added + " Dienst(e) übernommen" + (skipped ? ", " + skipped + " schon vorhanden" : "") + ". Mit „Speichern und anwenden“ aktivieren.";
+  if (renamed.length) msg += " Umbenannt wegen gleicher Subdomain: " + renamed.join(", ") + ".";
+  msg += startNote;
+  const d = $("domain").value.trim().toLowerCase();
+  if (r.proxy_domain && d && r.proxy_domain !== d) msg += " Achtung: Im Stack ist als Proxy-Domain „" + r.proxy_domain + "“ eingetragen, hier „" + d + "“.";
+  if (!r.proxy_domain) msg += " Tipp: Im Stack unter „HTTPS stellt ein anderer Server bereit“ diese Domain eintragen.";
+  $("stack_info").textContent = msg;
+}
+
 function collect() {
   const p = INFO.providers.find((x) => x.id === $("provider").value);
   const credentials = {};
@@ -311,6 +386,7 @@ function collect() {
   return {domain: $("domain").value, zone: $("zone").value, provider: p.id, credentials, acme_email: $("acme_email").value,
           dns_mode: (document.querySelector("input[name=dns_mode]:checked") || {value: "manual"}).value,
           local_ip: $("local_ip").value, upstream_dns: $("upstream_dns").value, interface: $("interface").value,
+          pihole_url: $("pihole_url").value, pihole_password: $("pihole_password").value,
           start_page: $("start_page").checked, start_title: $("start_title").value, services};
 }
 

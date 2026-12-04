@@ -79,7 +79,10 @@ DEFAULT_CONFIG = {
     #   auto   – öffentlicher Eintrag beim Anbieter, automatisch auf die Server-IP gesetzt
     #   manual – öffentlicher Eintrag, selbst angelegt
     #   local  – kein öffentlicher Eintrag; eigener DNS-Server hier im Netz
+    #   pihole – kein öffentlicher Eintrag; Pi-hole im Netz bekommt die Zeile automatisch
     "dns_mode": "auto",
+    "pihole_url": "",
+    "pihole_password": "",
     "local_ip": "",
     "upstream_dns": "",
     "interface": "",
@@ -159,7 +162,7 @@ def acme(cfg):
 
 def dns_mode(cfg):
     mode = cfg.get("dns_mode")
-    if mode not in ("auto", "manual", "local"):
+    if mode not in ("auto", "manual", "local", "pihole"):
         # ältere Konfiguration: dns_auto_update true/false
         mode = "auto" if cfg.get("dns_auto_update", True) else "manual"
     if mode == "auto" and not acme(cfg):
@@ -173,6 +176,23 @@ def ddns(cfg):
 
 def local_dns(cfg):
     return dns_mode(cfg) == "local"
+
+
+def pihole_mode(cfg):
+    return dns_mode(cfg) == "pihole"
+
+
+def current_ip(cfg):
+    """Aktuelle IP dieses Servers (Netzwerkkarte aus der Konfiguration oder Standardroute)."""
+    iface = cfg.get("interface")
+    if iface:
+        try:
+            out = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", iface], capture_output=True, text=True,
+                                 timeout=5).stdout.split()
+            return out[out.index("inet") + 1].split("/")[0]
+        except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+            pass
+    return default_route()[0]
 
 
 def default_gateway():
@@ -225,16 +245,23 @@ def validate(data, saved):
     if cfg["acme_email"] and not RE_EMAIL.match(cfg["acme_email"]):
         errors["acme_email"] = "Ungültige E-Mail-Adresse."
     mode = data.get("dns_mode", "auto")
-    if mode not in ("auto", "manual", "local"):
+    if mode not in ("auto", "manual", "local", "pihole"):
         mode = "manual"
+    cfg["pihole_url"] = str(data.get("pihole_url", "")).strip().rstrip("/")
+    cfg["pihole_password"] = str(data.get("pihole_password", "")) or str(saved.get("pihole_password", ""))
+    if mode == "pihole":
+        if not re.match(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?$", cfg["pihole_url"]):
+            errors["pihole_url"] = "Adresse des Pi-hole, z.B. http://192.168.0.10"
+        if not cfg["pihole_password"]:
+            errors["pihole_password"] = "Passwort bzw. App-Passwort des Pi-hole angeben."
     if mode == "auto" and provider == "internal":
         errors["dns_mode"] = "Automatisch geht nur mit einem DNS-Anbieter mit API."
     cfg["dns_mode"] = mode
     cfg["local_ip"] = str(data.get("local_ip", "")).strip()
     cfg["upstream_dns"] = str(data.get("upstream_dns", "")).strip()
     apex = bool(domain) and domain == (cfg["zone"] or ".".join(domain.split(".")[-2:]))
-    if mode == "local" and apex and "domain" not in errors:
-        errors["domain"] = (f"Mit „Nur internes DNS“ bitte eine Subdomain wie intern.{domain} verwenden – sonst "
+    if mode in ("local", "pihole") and apex and "domain" not in errors:
+        errors["domain"] = (f"Mit internem DNS (eigener Server oder Pi-hole) bitte eine Subdomain wie intern.{domain} verwenden – sonst "
                             f"beantwortet der interne DNS auch www.{domain} und die Mail-Server mit dieser IP, "
                             "und Website und E-Mail sind im Netz nicht mehr erreichbar.")
     if mode == "local":
@@ -500,6 +527,118 @@ def generate(cfg):
     return backup
 
 
+# ============================================================== Pi-hole (v6)
+class PiholeError(Exception):
+    pass
+
+
+def pihole_request(base, method, path, body=None, sid=None):
+    import urllib.request
+    import urllib.error
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE          # Pi-hole im eigenen Netz, meist selbstsigniert
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json", **({"X-FTL-SID": sid} if sid else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")[:200]
+        raise PiholeError(f"{method} {path}: HTTP {e.code} {detail}") from None
+    except (urllib.error.URLError, OSError) as e:
+        raise PiholeError(f"Pi-hole unter {base} nicht erreichbar: {e}") from None
+
+
+def pihole_line(cfg, ip):
+    return f"address=/{cfg['domain']}/{ip}"
+
+
+def pihole_update(cfg, log, ip=None, remove=False):
+    """Setzt bzw. entfernt die Zeile address=/<domain>/<ip> in Pi-hole (misc.dnsmasq_lines).
+    Andere Zeilen bleiben unverändert. Rückgabe: True bei Erfolg."""
+    base = cfg["pihole_url"].rstrip("/")
+    prefix = f"address=/{cfg['domain']}/"
+    try:
+        auth = pihole_request(base, "POST", "/api/auth", {"password": cfg["pihole_password"]})
+        sid = (auth.get("session") or {}).get("sid")
+        if not sid:
+            raise PiholeError("Anmeldung abgelehnt – Passwort bzw. App-Passwort prüfen.")
+        try:
+            current = (pihole_request(base, "GET", "/api/config/misc/dnsmasq_lines", sid=sid)
+                       .get("config", {}).get("misc", {}).get("dnsmasq_lines", []))
+            wanted = [line for line in current if not line.startswith(prefix)]
+            if not remove:
+                wanted.append(pihole_line(cfg, ip))
+            if wanted == current:
+                log(f"Pi-hole: Eintrag ist aktuell ({pihole_line(cfg, ip) if not remove else 'keiner vorhanden'}).")
+                return True
+            pihole_request(base, "PATCH", "/api/config", {"config": {"misc": {"dnsmasq_lines": wanted}}}, sid=sid)
+            log(f"Pi-hole: {'Eintrag entfernt' if remove else 'Eintrag gesetzt: ' + pihole_line(cfg, ip)}.")
+            return True
+        finally:
+            try:
+                pihole_request(base, "DELETE", "/api/auth", sid=sid)
+            except PiholeError:
+                pass
+    except PiholeError as e:
+        log(f"WARNUNG: {e}")
+        return False
+
+
+SYNC_UNIT = "/etc/systemd/system/interne-https-sync"
+
+
+def manage_sync_timer(enable, log):
+    """Systemd-Timer, der die Pi-hole-Zeile alle 5 Minuten an die aktuelle IP anpasst."""
+    if not shutil.which("systemctl"):
+        return
+    if enable:
+        write_file(SYNC_UNIT + ".service",
+                   "[Unit]\nDescription=interne-https: Pi-hole-Eintrag an die IP anpassen\nAfter=network-online.target\n\n"
+                   "[Service]\nType=oneshot\n"
+                   f"Environment=INTERNE_HTTPS_DIR={DATA_DIR}\n"
+                   f"ExecStart=/usr/bin/python3 {os.path.join(HERE, 'web.py')} sync\n")
+        write_file(SYNC_UNIT + ".timer",
+                   "[Unit]\nDescription=interne-https: Pi-hole-Eintrag alle 5 Minuten prüfen\n\n"
+                   "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\n\n[Install]\nWantedBy=timers.target\n")
+        subprocess.run(["systemctl", "daemon-reload"], capture_output=True)
+        subprocess.run(["systemctl", "enable", "--now", "interne-https-sync.timer"], capture_output=True)
+        log("Pi-hole-Abgleich alle 5 Minuten eingerichtet (interne-https-sync.timer).")
+    elif os.path.exists(SYNC_UNIT + ".timer"):
+        subprocess.run(["systemctl", "disable", "--now", "interne-https-sync.timer"], capture_output=True)
+        for ext in (".timer", ".service"):
+            try:
+                os.unlink(SYNC_UNIT + ext)
+            except FileNotFoundError:
+                pass
+        subprocess.run(["systemctl", "daemon-reload"], capture_output=True)
+
+
+# ======================================================= Dienste aus dem Docker-Stack
+def fetch_stack_services(address):
+    """Liest http://<address>/dienste.json eines Docker-Stacks (Hilfeseiten-Port, Standard 8082)."""
+    import urllib.request
+    address = address.strip().removeprefix("http://").removeprefix("https://").rstrip("/")
+    if not re.match(r"^[A-Za-z0-9.\-]+(:\d{1,5})?$", address):
+        raise ValueError("Adresse wie 192.168.0.30 oder 192.168.0.30:8082 angeben.")
+    if ":" not in address:
+        address += ":8082"
+    try:
+        with urllib.request.urlopen(f"http://{address}/dienste.json", timeout=10) as r:
+            data = json.loads(r.read(200_000))
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(f"Liste unter http://{address}/dienste.json nicht abrufbar ({e}). Läuft der Stack mit "
+                         "Hilfeseite und ohne eigene Domain?") from None
+    out = []
+    for sv in data.get("services", [])[:100]:
+        if isinstance(sv, dict) and sv.get("title") and RE_URL.match(str(sv.get("url", ""))):
+            out.append({k: sv.get(k) for k in ("title", "url", "subdomain", "insecure", "rewrite_host", "description")})
+    return {"services": out, "proxy_domain": data.get("proxy_domain", ""), "host": data.get("host", "")}
+
+
 # ================================================ Öffentlichen Eintrag löschen
 def delete_public_record(cfg, log, image=None):
     """Löscht den A-Eintrag *.<domain> beim Anbieter (über dnsctl im Caddy-Image)."""
@@ -579,9 +718,20 @@ def apply(cfg, log=print, old=None):
             # Image mit dnsctl: das neue, falls mit DNS-Anbieter gebaut, sonst das alte
             delete_public_record(old, log, image_name(cfg) if acme(cfg) else image_name(old))
             done.add(record(old))
-    if local_dns(cfg) and acme(cfg) and record(cfg) not in done:
+    if (local_dns(cfg) or pihole_mode(cfg)) and acme(cfg) and record(cfg) not in done:
         # nur internes DNS gewünscht: einen evtl. vorhandenen öffentlichen Eintrag entfernen
         delete_public_record(cfg, log)
+
+    # Pi-hole: alte Zeile entfernen (anderer Pi-hole/Domain oder Modus gewechselt), neue setzen
+    if old and pihole_mode(old) and (not pihole_mode(cfg) or (old["pihole_url"], old["domain"]) != (cfg["pihole_url"], cfg["domain"])):
+        pihole_update(old, log, remove=True)
+    if pihole_mode(cfg):
+        ip = current_ip(cfg)
+        if not ip:
+            log("WARNUNG: IP dieses Servers nicht ermittelt – Pi-hole-Eintrag nicht gesetzt.")
+        elif not pihole_update(cfg, log, ip):
+            log("Der Pi-hole-Eintrag konnte nicht gesetzt werden – Adresse und Passwort prüfen.")
+    manage_sync_timer(pihole_mode(cfg), log)
     run(compose + ["ps"], log)
     log("Fertig.")
     return True
@@ -603,7 +753,8 @@ def public_settings():
     cfg = load_config()
     ip, iface = default_route()
     return {
-        "config": {**{k: v for k, v in cfg.items() if k != "credentials"},
+        "config": {**{k: v for k, v in cfg.items() if k not in ("credentials", "pihole_password")},
+                   "pihole_password_saved": bool(cfg.get("pihole_password")),
                    "credentials_saved": sorted(k for k, v in (cfg.get("credentials") or {}).items() if v)},
         "providers": [{"id": k, "title": v[0], "keys": v[2]} for k, v in PROVIDERS.items()],
         "server_ip": ip,
@@ -716,6 +867,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length) or b"{}")
         except (ValueError, json.JSONDecodeError):
             return self.send(400, {"error": "Ungültige Anfrage"})
+        if path == "/api/import-stack":
+            try:
+                return self.send(200, {"ok": True, **fetch_stack_services(str(data.get("address", "")))})
+            except ValueError as e:
+                return self.send(200, {"ok": False, "error": str(e)})
         if path == "/api/apply":
             with State.lock:
                 if State.status == "running":
@@ -779,6 +935,7 @@ def main():
     s.add_argument("--port", type=int, default=8899)
     sub.add_parser("apply")
     sub.add_parser("status")
+    sub.add_parser("sync", help="Pi-hole-Eintrag an die aktuelle IP anpassen (für den Timer)")
     u = sub.add_parser("uninstall")
     u.add_argument("--purge", action="store_true", help="auch /opt/interne-https (Konfiguration, Zertifikate) löschen")
     args = p.parse_args()
@@ -797,10 +954,19 @@ def main():
             return 1
         save_config(cfg)
         return 0 if apply(cfg, old=current) else 1
+    if args.cmd == "sync":
+        cfg = load_config()
+        if os.path.exists(CONFIG_FILE) and pihole_mode(cfg):
+            ip = current_ip(cfg)
+            return 0 if (ip and pihole_update(cfg, print, ip)) else 1
+        return 0
     if args.cmd == "uninstall":
         cfg = load_config() if os.path.exists(CONFIG_FILE) else None
+        if cfg and pihole_mode(cfg):
+            manage_sync_timer(False, print)
+            pihole_update(cfg, print, remove=True)
         compose_file = os.path.join(DATA_DIR, "compose.yml")
-        if cfg and acme(cfg) and dns_mode(cfg) in ("auto", "local"):
+        if cfg and acme(cfg) and dns_mode(cfg) in ("auto", "local", "pihole"):
             # zuerst den DNS-Update-Dienst stoppen, sonst legt er den Eintrag gleich wieder an
             subprocess.call(["docker", "rm", "-f", "interne-https-dyndns"], stderr=subprocess.DEVNULL)
             delete_public_record(cfg, print)

@@ -63,7 +63,7 @@ fi
 
 # --- Start ---------------------------------------------------------------------
 case "${1:-}" in
-    apply|status) exec python3 "$SCRIPT_DIR/app/web.py" "$1" ;;
+    apply|status|sync) exec python3 "$SCRIPT_DIR/app/web.py" "$1" ;;
     uninstall)    shift; exec python3 "$SCRIPT_DIR/app/web.py" uninstall "$@" ;;
     --port)       [[ "${2:-}" =~ ^[0-9]+$ ]] || fail "--port braucht eine Zahl"
                   exec python3 "$SCRIPT_DIR/app/web.py" serve --port "$2" ;;
