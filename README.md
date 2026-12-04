@@ -19,7 +19,12 @@ Browser ──https://proxmox.intern.firma.de──▶ Caddy (dieser Server) ─
 ```
 
 - **Caddy** nimmt alle Aufrufe an und leitet sie an das jeweilige Gerät weiter. Das Wildcard-Zertifikat für `*.intern.firma.de` holt es über die API deines DNS-Anbieters. Dafür muss der Server nicht aus dem Internet erreichbar sein.
-- **Automatisches DNS-Update (optional):** Alle 5 Minuten wird die IP des Servers geprüft und der DNS-Eintrag `*.intern.firma.de` beim Anbieter darauf gesetzt. Deshalb ist keine feste IP nötig.
+- **Wie die Geräte die Namen finden**, zur Wahl:
+  1. **Öffentlicher Eintrag, automatisch gepflegt:** `*.intern.firma.de → interne IP` wird beim Anbieter angelegt und alle 5 Minuten an die aktuelle IP angepasst. Keine feste IP nötig. Schaltest du das ab oder deinstallierst das Tool, wird der Eintrag wieder **gelöscht**.
+  2. **Öffentlicher Eintrag, selbst angelegt.**
+  3. **Nur internes DNS:** Es gibt keinen öffentlichen Eintrag. Ein kleiner DNS-Server (CoreDNS) hier beantwortet `*.intern.firma.de` mit der Server-IP und leitet alles andere an den Router weiter. Ein evtl. vorhandener öffentlicher Eintrag wird gelöscht.
+
+  **Das HTTPS-Zertifikat funktioniert in allen drei Fällen.** Es kommt über einen kurzlebigen Prüf-Eintrag (`_acme-challenge`, TXT), den Caddy nach der Prüfung selbst wieder löscht.
 - **Startseite (optional)** unter `https://start.intern.firma.de` mit Links zu allen Diensten.
 
 ## Voraussetzungen
@@ -66,10 +71,32 @@ sudo /opt/skripte/interne-https/interne-https.sh
 3. In der Verwaltung:
    - **Domain:** `intern.auto-wilde.eu`
    - **Anbieter:** Hetzner, dazu das Token
-   - Haken bei **„DNS-Eintrag automatisch …“**
+   - **„Öffentlicher DNS-Eintrag, automatisch gepflegt“** oder **„Nur internes DNS“** wählen (siehe unten)
 4. **Dienste** eintragen, z. B. Proxmox mit Adresse `https://192.168.1.5:8006` und Haken bei „Zertifikat des Geräts nicht prüfen“. Daraus wird `https://proxmox.intern.auto-wilde.eu`.
 5. **Speichern und anwenden.** Beim ersten Mal wird Caddy mit dem DNS-Plugin gebaut, das dauert 3–10 Minuten, mit einem CPU-Kern auch länger. Der letzte Schritt `go build …` zeigt dabei minutenlang keine Ausgabe, das ist normal. Das Zertifikat kommt danach im Hintergrund, bei netcup kann das bis zu 15 Minuten dauern.
 6. **Fritzbox und andere Router mit DNS-Rebind-Schutz:** Unter *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz* trägst du `intern.auto-wilde.eu` als Ausnahme ein. Sonst lösen die Namen im Netz nicht auf.
+
+## Nur internes DNS (kein öffentlicher Eintrag)
+
+Wenn `*.intern.firma.de` nicht im öffentlichen DNS stehen soll:
+
+1. In der Verwaltung **„Nur internes DNS“** wählen. Die IP des Servers und die Router-IP als Weiterleitung sind vorausgefüllt.
+2. **IP des Servers im Router fest reservieren.** Die Geräte sprechen den DNS-Server über diese IP an.
+3. **Router so einstellen, dass die Geräte diesen Server als DNS bekommen.** Fritzbox:
+   - *Heimnetz → Netzwerk → Netzwerkeinstellungen → IPv4-Einstellungen → „Lokaler DNS-Server“* auf die IP des Servers setzen
+   - bei IPv6 unter *IPv6-Einstellungen* den Haken *„DNSv6-Server auch über Router Advertisement bekanntgeben“* entfernen, sonst fragen manche Geräte weiter die Fritzbox
+   - Andere Router: DNS-Server in den DHCP-Einstellungen eintragen.
+4. Die Geräte übernehmen die Einstellung bei der nächsten Verbindung, notfalls WLAN einmal aus- und wieder einschalten.
+
+Der DNS-Rebind-Schutz der Fritzbox spielt dann keine Rolle. **Aber:** Läuft der Server nicht, funktioniert im Netz die gesamte Namensauflösung nicht mehr, auch für das Internet. Also nur auf einem zuverlässig laufenden Gerät einsetzen.
+
+Prüfen von einem PC im Netz:
+
+```bash
+nslookup proxmox.intern.firma.de
+```
+
+Die Antwort muss die IP des Servers sein.
 
 ## Später ändern
 
@@ -93,6 +120,14 @@ sudo /opt/skripte/interne-https/interne-https.sh apply
 ```
 
 Lehnt Caddy eine neue Konfiguration ab, bleibt die vorherige aktiv.
+
+## Deinstallieren
+
+```bash
+sudo /opt/skripte/interne-https/interne-https.sh uninstall
+```
+
+Der Befehl entfernt die Container und **löscht den öffentlichen DNS-Eintrag** `*.intern.firma.de` beim Anbieter, wenn er vom Tool angelegt wurde. Konfiguration und Zertifikate bleiben in `/opt/interne-https`. Mit `uninstall --purge` werden auch sie gelöscht.
 
 ## Hinweise
 

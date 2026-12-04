@@ -6,6 +6,8 @@
 #   sudo ./interne-https.sh --port 9999    … auf anderem Port
 #   sudo ./interne-https.sh apply          config.json ohne Oberfläche anwenden
 #   sudo ./interne-https.sh status         Zustand der Container
+#   sudo ./interne-https.sh uninstall      Container entfernen, öffentlichen DNS-Eintrag löschen
+#   sudo ./interne-https.sh uninstall --purge   … und alle Daten in /opt/interne-https
 #
 # Daten und Konfiguration: /opt/interne-https (config.json)
 # Installiert bei Bedarf Docker (offizielles Repository).
@@ -21,7 +23,7 @@ fail() { echo -e "${RED}[✗]${NC} $1"; exit 1; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 case "${1:-}" in
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 [[ $EUID -eq 0 ]] || fail "Bitte mit sudo ausführen."
@@ -62,6 +64,7 @@ fi
 # --- Start ---------------------------------------------------------------------
 case "${1:-}" in
     apply|status) exec python3 "$SCRIPT_DIR/app/web.py" "$1" ;;
+    uninstall)    shift; exec python3 "$SCRIPT_DIR/app/web.py" uninstall "$@" ;;
     --port)       [[ "${2:-}" =~ ^[0-9]+$ ]] || fail "--port braucht eine Zahl"
                   exec python3 "$SCRIPT_DIR/app/web.py" serve --port "$2" ;;
     "")           exec python3 "$SCRIPT_DIR/app/web.py" serve ;;

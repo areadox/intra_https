@@ -23,7 +23,7 @@
     width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:7px; background:var(--bg); color:var(--text); font:inherit; }
   input:focus, select:focus { outline:2px solid var(--accent); outline-offset:1px; }
   .check { display:flex; gap:10px; align-items:flex-start; padding:6px 0; cursor:pointer; }
-  .check input { margin-top:4px; width:17px; height:17px; accent-color:var(--accent); }
+  .check input { margin-top:4px; width:17px; height:17px; accent-color:var(--accent); flex:none; }
   .check small { display:block; color:var(--muted); }
   .error { color:var(--err); font-size:.9rem; margin-top:4px; }
   .hidden { display:none !important; }
@@ -75,10 +75,37 @@
         <label class="field" for="acme_email">E-Mail für Let's Encrypt <span class="hint">(optional)</span></label>
         <input type="email" id="acme_email">
         <div class="error" data-err="acme_email"></div>
-        <label class="check"><input type="checkbox" id="dns_auto_update">
-          <span>DNS-Eintrag automatisch auf die IP dieses Servers setzen
-            <small>Legt <code>*.&lt;Domain&gt;</code> beim Anbieter selbst an und passt ihn an, wenn sich die IP
-            ändert (Prüfung alle 5 Minuten). Dann ist keine feste IP im Netz nötig.</small></span></label>
+      </div>
+
+      <label class="field">Wie sollen die Geräte im Netz die Namen finden?</label>
+      <label class="check" id="mode_auto_wrap"><input type="radio" name="dns_mode" value="auto">
+        <span>Öffentlicher DNS-Eintrag, automatisch gepflegt
+          <small>Legt <code>*.&lt;Domain&gt;</code> → interne IP beim Anbieter selbst an und passt ihn an, wenn sich die
+          IP ändert. Keine feste IP nötig. Wird beim Umstellen oder Deinstallieren wieder gelöscht.</small></span></label>
+      <label class="check"><input type="radio" name="dns_mode" value="manual">
+        <span>Öffentlicher DNS-Eintrag, selbst angelegt
+          <small>Du legst <code>*.&lt;Domain&gt;</code> → IP dieses Servers beim Anbieter von Hand an.</small></span></label>
+      <label class="check"><input type="radio" name="dns_mode" value="local">
+        <span>Nur internes DNS – kein öffentlicher Eintrag
+          <small>Ein kleiner DNS-Server hier beantwortet <code>*.&lt;Domain&gt;</code> mit der IP dieses Servers und
+          leitet alles andere an den Router weiter. Das HTTPS-Zertifikat kommt trotzdem über den DNS-Anbieter.
+          Braucht eine <b>feste IP</b> und eine Einstellung im Router.</small></span></label>
+      <div class="error" data-err="dns_mode"></div>
+      <div id="local_opts" class="hidden">
+        <label class="field" for="local_ip">IP dieses Servers (muss fest sein)</label>
+        <input type="text" id="local_ip" inputmode="decimal">
+        <div class="error" data-err="local_ip"></div>
+        <label class="field" for="upstream_dns">Alle anderen Anfragen weiterleiten an</label>
+        <input type="text" id="upstream_dns" placeholder="z.B. 192.168.178.1 (Router)">
+        <p class="hint">Normalerweise der Router. Mehrere Adressen mit Leerzeichen trennen, z.B. <code>192.168.178.1 9.9.9.9</code>.</p>
+        <div class="error" data-err="upstream_dns"></div>
+        <div class="banner"><b>Im Router einstellen:</b> Die Geräte müssen diesen Server als DNS-Server bekommen.
+          Fritzbox: <i>Heimnetz → Netzwerk → Netzwerkeinstellungen → IPv4-Einstellungen → „Lokaler DNS-Server“</i>
+          auf <code id="local_ip_hint">diese IP</code> setzen; bei IPv6 unter <i>IPv6-Einstellungen</i> den Haken
+          „DNSv6-Server auch über Router Advertisement bekanntgeben“ entfernen, sonst fragen manche Geräte weiter die
+          Fritzbox. Andere Router: DNS-Server in den DHCP-Einstellungen.
+          Die IP des Servers im Router fest reservieren. Läuft dieser Server nicht, funktioniert im Netz auch keine
+          andere Namensauflösung – also nur auf einem zuverlässig laufenden Gerät einsetzen.</div>
       </div>
 
       <details style="margin-top:8px"><summary class="hint">Erweitert</summary>
@@ -169,7 +196,12 @@ function build() {
   for (const p of INFO.providers) $("provider").appendChild(el("option", {value: p.id, text: p.title}));
   $("provider").value = c.provider || "cloudflare";
   $("acme_email").value = c.acme_email || "";
-  $("dns_auto_update").checked = c.dns_auto_update !== false;
+  const mode = c.dns_mode || (c.dns_auto_update === false ? "manual" : "auto");
+  (document.querySelector(`input[name=dns_mode][value=${mode}]`) || document.querySelector("input[name=dns_mode][value=manual]")).checked = true;
+  $("local_ip").value = c.local_ip || INFO.server_ip || "";
+  $("upstream_dns").value = c.upstream_dns || INFO.gateway || "";
+  document.querySelectorAll("input[name=dns_mode]").forEach((r) => r.addEventListener("change", update));
+  $("local_ip").addEventListener("input", update);
   $("zone").value = c.zone || "";
   $("interface").value = c.interface || "";
   $("interface").placeholder = INFO.interface ? "automatisch: " + INFO.interface : "";
@@ -179,7 +211,7 @@ function build() {
   if (!(c.services || []).length) addService();
 
   $("provider").addEventListener("change", () => { buildCreds(); update(); });
-  for (const id of ["domain", "dns_auto_update", "start_page"]) $(id).addEventListener("input", update);
+  for (const id of ["domain", "start_page"]) $(id).addEventListener("input", update);
   $("svc_add").addEventListener("click", () => addService());
   buildCreds(); update();
   show("loading", false); show("form", true);
@@ -208,7 +240,15 @@ function update() {
   const d = $("domain").value.trim().toLowerCase();
   const internal = $("provider").value === "internal";
   show("acme_opts", !internal);
-  const auto = !internal && $("dns_auto_update").checked;
+  show("mode_auto_wrap", !internal);
+  let modeEl = document.querySelector("input[name=dns_mode]:checked");
+  if (internal && modeEl && modeEl.value === "auto") { document.querySelector("input[name=dns_mode][value=manual]").checked = true; modeEl = null; }
+  const mode = (document.querySelector("input[name=dns_mode]:checked") || {value: "manual"}).value;
+  const auto = mode === "auto", local = mode === "local";
+  show("local_opts", local);
+  show("rebind", !local);
+  $("local_ip_hint").textContent = $("local_ip").value || "diese IP";
+  show("dns_banner", !local);
   $("dns_banner").classList.toggle("ok", auto);
   $("dns_banner").innerHTML = "";
   if (auto) {
@@ -258,7 +298,8 @@ function collect() {
     const o = {}; b.querySelectorAll("[data-f]").forEach((i) => { o[i.dataset.f] = i.type === "checkbox" ? i.checked : i.value; }); return o;
   }).filter((o) => o.title || o.url);
   return {domain: $("domain").value, zone: $("zone").value, provider: p.id, credentials, acme_email: $("acme_email").value,
-          dns_auto_update: $("dns_auto_update").checked, interface: $("interface").value,
+          dns_mode: (document.querySelector("input[name=dns_mode]:checked") || {value: "manual"}).value,
+          local_ip: $("local_ip").value, upstream_dns: $("upstream_dns").value, interface: $("interface").value,
           start_page: $("start_page").checked, start_title: $("start_title").value, services};
 }
 

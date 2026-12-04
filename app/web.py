@@ -20,6 +20,7 @@ und steuert Docker).
 
 import argparse
 import hmac
+import ipaddress
 import http.server
 import json
 import os
@@ -42,6 +43,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # ---------------------------------------------------------------- Versionen
 CADDY_VERSION = "2.11.9"
 DDNS_MODULE = "github.com/mholt/caddy-dynamicdns@67d107a42c0279f6e6d58a6afe646745c8b44f78"
+COREDNS_VERSION = "1.14.7"
+DNSCTL_SRC = os.path.join(os.path.dirname(HERE), "dnsctl")
 
 PROVIDERS = {
     # id: (Anzeigename, Go-Modul, Zugangsdaten, Caddyfile-Konfiguration, zusätzliche tls-Zeilen)
@@ -72,7 +75,13 @@ DEFAULT_CONFIG = {
     "provider": "cloudflare",
     "credentials": {},
     "acme_email": "",
-    "dns_auto_update": True,
+    # Wie *.<domain> aufgelöst wird:
+    #   auto   – öffentlicher Eintrag beim Anbieter, automatisch auf die Server-IP gesetzt
+    #   manual – öffentlicher Eintrag, selbst angelegt
+    #   local  – kein öffentlicher Eintrag; eigener DNS-Server hier im Netz
+    "dns_mode": "auto",
+    "local_ip": "",
+    "upstream_dns": "",
     "interface": "",
     "start_page": True,
     "start_title": "",
@@ -115,7 +124,11 @@ def load_config():
     cfg = dict(DEFAULT_CONFIG)
     try:
         with open(CONFIG_FILE) as f:
-            cfg.update(json.load(f))
+            stored = json.load(f)
+        if "dns_mode" not in stored and "dns_auto_update" in stored:   # ältere Version
+            stored["dns_mode"] = "auto" if stored["dns_auto_update"] else "manual"
+        stored.pop("dns_auto_update", None)
+        cfg.update(stored)
     except FileNotFoundError:
         pass
     return cfg
@@ -144,8 +157,31 @@ def acme(cfg):
     return cfg["provider"] != "internal"
 
 
+def dns_mode(cfg):
+    mode = cfg.get("dns_mode")
+    if mode not in ("auto", "manual", "local"):
+        # ältere Konfiguration: dns_auto_update true/false
+        mode = "auto" if cfg.get("dns_auto_update", True) else "manual"
+    if mode == "auto" and not acme(cfg):
+        mode = "manual"
+    return mode
+
+
 def ddns(cfg):
-    return acme(cfg) and bool(cfg.get("dns_auto_update"))
+    return dns_mode(cfg) == "auto"
+
+
+def local_dns(cfg):
+    return dns_mode(cfg) == "local"
+
+
+def default_gateway():
+    try:
+        out = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True, text=True,
+                             timeout=5).stdout.split()
+        return out[out.index("via") + 1] if "via" in out else ""
+    except (OSError, subprocess.TimeoutExpired, IndexError, ValueError):
+        return ""
 
 
 def image_name(cfg):
@@ -188,7 +224,27 @@ def validate(data, saved):
     cfg["acme_email"] = str(data.get("acme_email", "")).strip()
     if cfg["acme_email"] and not RE_EMAIL.match(cfg["acme_email"]):
         errors["acme_email"] = "Ungültige E-Mail-Adresse."
-    cfg["dns_auto_update"] = bool(data.get("dns_auto_update")) and provider != "internal"
+    mode = data.get("dns_mode", "auto")
+    if mode not in ("auto", "manual", "local"):
+        mode = "manual"
+    if mode == "auto" and provider == "internal":
+        errors["dns_mode"] = "Automatisch geht nur mit einem DNS-Anbieter mit API."
+    cfg["dns_mode"] = mode
+    cfg["local_ip"] = str(data.get("local_ip", "")).strip()
+    cfg["upstream_dns"] = str(data.get("upstream_dns", "")).strip()
+    if mode == "local":
+        try:
+            if ipaddress.ip_address(cfg["local_ip"]).version != 4:
+                raise ValueError
+        except ValueError:
+            errors["local_ip"] = "IPv4-Adresse dieses Servers angeben (muss fest sein)."
+        ups = [u for u in re.split(r"[\s,]+", cfg["upstream_dns"]) if u]
+        try:
+            if not ups or any(ipaddress.ip_address(u).version != 4 for u in ups):
+                raise ValueError
+        except ValueError:
+            errors["upstream_dns"] = "Eine oder mehrere IPv4-Adressen, z.B. 192.168.178.1 (Router)."
+        cfg["upstream_dns"] = " ".join(ups)
     cfg["interface"] = str(data.get("interface", "")).strip()
     cfg["start_page"] = bool(data.get("start_page"))
     cfg["start_title"] = str(data.get("start_title", "")).strip()[:80]
@@ -285,11 +341,37 @@ def render_ddns(cfg, iface):
 def render_dockerfile(cfg):
     mod = PROVIDERS[cfg["provider"]][1]
     extra = f" \\\n    --with {DDNS_MODULE}" if ddns(cfg) else ""
-    return (f"# Caddy {CADDY_VERSION} mit DNS-Plugin für {cfg['provider']}\n"
+    return (f"# Caddy {CADDY_VERSION} mit DNS-Plugin für {cfg['provider']}, dazu dnsctl zum Löschen von Einträgen\n"
             f"FROM caddy:{CADDY_VERSION}-builder AS builder\n"
-            f"RUN xcaddy build v{CADDY_VERSION} --with {mod}{extra}\n\n"
+            f"RUN xcaddy build v{CADDY_VERSION} --with {mod}{extra}\n"
+            f"COPY dnsctl /src/dnsctl\n"
+            f"RUN cd /src/dnsctl && go build -trimpath -ldflags '-s -w' -o /usr/bin/dnsctl .\n\n"
             f"FROM caddy:{CADDY_VERSION}\n"
-            f"COPY --from=builder /usr/bin/caddy /usr/bin/caddy\n")
+            f"COPY --from=builder /usr/bin/caddy /usr/bin/caddy\n"
+            f"COPY --from=builder /usr/bin/dnsctl /usr/bin/dnsctl\n")
+
+
+def render_corefile(cfg):
+    ip, d = cfg["local_ip"], cfg["domain"]
+    return ("# Erzeugt von interne-https: eigener DNS-Server für das Firmennetz\n"
+            f"# *.{d} -> {ip}, alles andere -> {cfg['upstream_dns']}\n"
+            f"{d} {{\n"
+            f"\tbind {ip}\n"
+            "\ttemplate IN A {\n"
+            "\t\tanswer \"{{ .Name }} 60 IN A " + ip + "\"\n"
+            "\t}\n"
+            "\t# andere Typen (z.B. AAAA): leere Antwort statt Fehler\n"
+            "\ttemplate IN ANY {\n"
+            "\t\trcode NOERROR\n"
+            "\t}\n"
+            "\terrors\n"
+            "}\n\n"
+            ". {\n"
+            f"\tbind {ip}\n"
+            f"\tforward . {cfg['upstream_dns']}\n"
+            "\tcache 300\n"
+            "\terrors\n"
+            "}\n")
 
 
 def render_compose(cfg):
@@ -313,6 +395,18 @@ services:
       - ./data:/data
       - ./config:/config
       - ./start:/srv/start:ro
+"""
+    if local_dns(cfg):
+        out += f"""
+  dns:
+    # eigener DNS-Server für *.{cfg['domain']} (lauscht auf {cfg['local_ip']}:53)
+    image: coredns/coredns:{COREDNS_VERSION}
+    container_name: interne-https-dns
+    restart: unless-stopped
+    network_mode: host
+    command: ["-conf", "/etc/coredns/Corefile"]
+    volumes:
+      - ./coredns:/etc/coredns:ro
 """
     if ddns(cfg):
         out += f"""
@@ -374,7 +468,7 @@ def write_file(path, content, mode=0o644):
 
 def generate(cfg):
     """Schreibt alle Dateien. Rückgabe: Pfad der vorherigen Caddyfile-Sicherung (oder None)."""
-    for sub in ("conf", "data", "config", "start", "build", "ddns"):
+    for sub in ("conf", "data", "config", "start", "build", "ddns", "coredns"):
         os.makedirs(os.path.join(DATA_DIR, sub), exist_ok=True)
     os.chmod(DATA_DIR, 0o700)
     caddyfile = os.path.join(DATA_DIR, "conf", "Caddyfile")
@@ -389,11 +483,43 @@ def generate(cfg):
         write_file(os.path.join(DATA_DIR, "conf", "Caddyfile.ddns"), render_ddns(cfg, iface))
     if acme(cfg):
         write_file(os.path.join(DATA_DIR, "build", "Dockerfile"), render_dockerfile(cfg))
+        dst = os.path.join(DATA_DIR, "build", "dnsctl")
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(DNSCTL_SRC, dst)
+    if local_dns(cfg):
+        write_file(os.path.join(DATA_DIR, "coredns", "Corefile"), render_corefile(cfg))
     env = "".join(f"{k}='{v}'\n" for k, v in cfg["credentials"].items())
     write_file(os.path.join(DATA_DIR, "caddy.env"), "# Zugangsdaten des DNS-Anbieters\n" + env, 0o600)
     write_file(os.path.join(DATA_DIR, "compose.yml"), render_compose(cfg))
     write_file(os.path.join(DATA_DIR, "start", "index.html"), render_start_page(cfg))
     return backup
+
+
+# ================================================ Öffentlichen Eintrag löschen
+def delete_public_record(cfg, log, image=None):
+    """Löscht den A-Eintrag *.<domain> beim Anbieter (über dnsctl im Caddy-Image)."""
+    if not acme(cfg):
+        return True
+    image = image or image_name(cfg)
+    zone, name = zone_of(cfg), ddns_record(cfg)
+    log(f"Öffentlichen DNS-Eintrag {name}.{zone} beim Anbieter löschen ...")
+    # Zugangsdaten über eine nur für root lesbare Datei, nicht über die Kommandozeile
+    fd, env_path = tempfile.mkstemp(prefix=".dnsctl-", dir=DATA_DIR)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"DNS_PROVIDER={cfg['provider']}\n")
+        f.writelines(f"{k}={v}\n" for k, v in cfg["credentials"].items())
+    cmd = ["docker", "run", "--rm", "--env-file", env_path, "--entrypoint", "dnsctl", image, "delete", zone, name]
+    log(f"$ {' '.join(cmd)}")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+    finally:
+        os.unlink(env_path)
+    for line in (proc.stdout + proc.stderr).splitlines():
+        log(line)
+    if proc.returncode != 0:
+        log(f"WARNUNG: Eintrag konnte nicht gelöscht werden – bitte beim Anbieter von Hand löschen ({name}.{zone}).")
+        return False
+    return True
 
 
 # ================================================================ Anwenden
@@ -405,8 +531,10 @@ def run(cmd, log):
     return proc.wait()
 
 
-def apply(cfg, log=print):
-    """Erzeugt die Dateien, baut/startet die Container und lädt Caddy neu. True bei Erfolg."""
+def apply(cfg, log=print, old=None):
+    """Erzeugt die Dateien, baut/startet die Container und lädt Caddy neu. True bei Erfolg.
+    old: vorherige Konfiguration – war dort das automatische DNS-Update aktiv und ist es jetzt
+    nicht mehr (oder hat sich die Domain geändert), wird der alte öffentliche Eintrag gelöscht."""
     if not shutil.which("docker"):
         log("FEHLER: Docker ist nicht installiert.")
         return False
@@ -435,6 +563,20 @@ def apply(cfg, log=print):
         return False
     if ddns(cfg):
         run(["docker", "restart", "interne-https-dyndns"], log)
+    if local_dns(cfg):
+        run(["docker", "restart", "interne-https-dns"], log)
+
+    # Öffentlichen Eintrag aufräumen (erst jetzt: der DNS-Update-Dienst ist gestoppt)
+    record = lambda c: (c["provider"], zone_of(c), ddns_record(c))  # noqa: E731
+    done = set()
+    if old and acme(old) and ddns(old):
+        if record(old) != record(cfg) or not ddns(cfg):
+            # Image mit dnsctl: das neue, falls mit DNS-Anbieter gebaut, sonst das alte
+            delete_public_record(old, log, image_name(cfg) if acme(cfg) else image_name(old))
+            done.add(record(old))
+    if local_dns(cfg) and acme(cfg) and record(cfg) not in done:
+        # nur internes DNS gewünscht: einen evtl. vorhandenen öffentlichen Eintrag entfernen
+        delete_public_record(cfg, log)
     run(compose + ["ps"], log)
     log("Fertig.")
     return True
@@ -460,6 +602,7 @@ def public_settings():
                    "credentials_saved": sorted(k for k, v in (cfg.get("credentials") or {}).items() if v)},
         "providers": [{"id": k, "title": v[0], "keys": v[2]} for k, v in PROVIDERS.items()],
         "server_ip": ip,
+        "gateway": default_gateway(),
         "interface": iface,
         "ip_dynamic": ip_is_dynamic(ip) if ip else False,
         "installed": os.path.exists(CONFIG_FILE),
@@ -480,8 +623,9 @@ def apply_in_background(cfg):
         State.status, State.lines = "running", []
     ok = False
     try:
+        old = load_config() if os.path.exists(CONFIG_FILE) else None
         save_config(cfg)
-        ok = apply(cfg, log)
+        ok = apply(cfg, log, old)
     except Exception as exc:  # noqa: BLE001 – Fehler im Browser anzeigen statt abzustürzen
         log(f"FEHLER: {exc}")
     with State.lock:
@@ -630,6 +774,8 @@ def main():
     s.add_argument("--port", type=int, default=8899)
     sub.add_parser("apply")
     sub.add_parser("status")
+    u = sub.add_parser("uninstall")
+    u.add_argument("--purge", action="store_true", help="auch /opt/interne-https (Konfiguration, Zertifikate) löschen")
     args = p.parse_args()
     if args.cmd == "serve":
         return serve(args.port)
@@ -637,14 +783,31 @@ def main():
         if not os.path.exists(CONFIG_FILE):
             print(f"Keine Konfiguration gefunden ({CONFIG_FILE}). Bitte zuerst über die Weboberfläche einrichten.")
             return 1
-        errors, cfg = validate(load_config(), load_config())
+        current = load_config()
+        errors, cfg = validate({**current, "dns_mode": dns_mode(current)}, current)
         if errors:
             print("Fehler in config.json:")
             for k, v in errors.items():
                 print(f"  {k}: {v}")
             return 1
         save_config(cfg)
-        return 0 if apply(cfg) else 1
+        return 0 if apply(cfg, old=current) else 1
+    if args.cmd == "uninstall":
+        cfg = load_config() if os.path.exists(CONFIG_FILE) else None
+        compose_file = os.path.join(DATA_DIR, "compose.yml")
+        if cfg and acme(cfg) and dns_mode(cfg) in ("auto", "local"):
+            # zuerst den DNS-Update-Dienst stoppen, sonst legt er den Eintrag gleich wieder an
+            subprocess.call(["docker", "rm", "-f", "interne-https-dyndns"], stderr=subprocess.DEVNULL)
+            delete_public_record(cfg, print)
+        if os.path.exists(compose_file):
+            subprocess.call(["docker", "compose", "-f", compose_file, "down", "--remove-orphans"])
+        if args.purge:
+            shutil.rmtree(DATA_DIR, ignore_errors=True)
+            print(f"{DATA_DIR} gelöscht.")
+        else:
+            print(f"Container entfernt. Konfiguration und Zertifikate liegen weiter in {DATA_DIR} "
+                  "(endgültig löschen: uninstall --purge).")
+        return 0
     if args.cmd == "status":
         return subprocess.call(["docker", "compose", "-f", os.path.join(DATA_DIR, "compose.yml"), "ps"])
     return 1
