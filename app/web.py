@@ -232,6 +232,11 @@ def validate(data, saved):
     cfg["dns_mode"] = mode
     cfg["local_ip"] = str(data.get("local_ip", "")).strip()
     cfg["upstream_dns"] = str(data.get("upstream_dns", "")).strip()
+    apex = bool(domain) and domain == (cfg["zone"] or ".".join(domain.split(".")[-2:]))
+    if mode == "local" and apex and "domain" not in errors:
+        errors["domain"] = (f"Mit „Nur internes DNS“ bitte eine Subdomain wie intern.{domain} verwenden – sonst "
+                            f"beantwortet der interne DNS auch www.{domain} und die Mail-Server mit dieser IP, "
+                            "und Website und E-Mail sind im Netz nicht mehr erreichbar.")
     if mode == "local":
         try:
             if ipaddress.ip_address(cfg["local_ip"]).version != 4:

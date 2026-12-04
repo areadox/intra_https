@@ -65,6 +65,7 @@
       <p class="hint">Am besten eine Subdomain einer Domain, die dir gehört. Dienste erscheinen dann unter
         <code>https://nas.intern.firma.de</code> usw. Website und E-Mail der Hauptdomain bleiben unberührt.</p>
       <div class="error" data-err="domain"></div>
+      <div class="banner hidden" id="apex_warn"></div>
 
       <label class="field" for="provider">DNS-Anbieter der Domain</label>
       <select id="provider"></select>
@@ -211,7 +212,7 @@ function build() {
   if (!(c.services || []).length) addService();
 
   $("provider").addEventListener("change", () => { buildCreds(); update(); });
-  for (const id of ["domain", "start_page"]) $(id).addEventListener("input", update);
+  for (const id of ["domain", "start_page", "zone"]) $(id).addEventListener("input", update);
   $("svc_add").addEventListener("click", () => addService());
   buildCreds(); update();
   show("loading", false); show("form", true);
@@ -245,6 +246,16 @@ function update() {
   if (internal && modeEl && modeEl.value === "auto") { document.querySelector("input[name=dns_mode][value=manual]").checked = true; modeEl = null; }
   const mode = (document.querySelector("input[name=dns_mode]:checked") || {value: "manual"}).value;
   const auto = mode === "auto", local = mode === "local";
+  // Hauptdomain statt Subdomain? (Zone = letzte zwei Teile bzw. eingetragene Zone)
+  const zone = $("zone").value.trim().toLowerCase() || d.split(".").slice(-2).join(".");
+  const apex = d.includes(".") && d === zone;
+  show("apex_warn", apex);
+  if (apex) {
+    $("apex_warn").classList.toggle("err", local);
+    $("apex_warn").textContent = local
+      ? "Mit „Nur internes DNS“ geht die Hauptdomain nicht: Der interne DNS würde auch www." + d + " und die Mail-Server mit der IP dieses Servers beantworten – Website und E-Mail wären im Netz nicht mehr erreichbar. Bitte eine Subdomain wie intern." + d + " eintragen."
+      : "Tipp: Besser eine Subdomain wie intern." + d + " verwenden. Mit der Hauptdomain zeigt *." + d + " auf das interne Netz – jede Subdomain ohne eigenen Eintrag (z.B. Tippfehler) landet dann hier.";
+  }
   show("local_opts", local);
   show("rebind", !local);
   $("local_ip_hint").textContent = $("local_ip").value || "diese IP";
