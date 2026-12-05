@@ -934,12 +934,67 @@ def apply(cfg, log=print, old=None):
     return True
 
 
+# ================================================================ Update (git)
+REPO_DIR = os.path.dirname(HERE)
+
+
+def git(*args, timeout=60):
+    """git im Programmverzeichnis; ohne Rückfragen, auch wenn das Verzeichnis einem anderen Benutzer gehört."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+    return subprocess.run(["git", "-c", f"safe.directory={REPO_DIR}", "-C", REPO_DIR, *args],
+                          capture_output=True, text=True, timeout=timeout, env=env)
+
+
+def version_info():
+    """Installierte Version (lokal, ohne Netz)."""
+    if not shutil.which("git") or not os.path.isdir(os.path.join(REPO_DIR, ".git")):
+        return {"git": False}
+    r = git("log", "-1", "--format=%h|%cs|%s")
+    if r.returncode != 0:
+        return {"git": False}
+    commit, date, subject = (r.stdout.strip().split("|", 2) + ["", ""])[:3]
+    branch = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
+    changed = git("status", "--porcelain", "--untracked-files=no").stdout.strip()
+    return {"git": True, "commit": commit, "date": date, "subject": subject, "branch": branch, "local_changes": bool(changed)}
+
+
+def check_update():
+    """Holt den Stand von GitHub und listet neue Änderungen (ohne etwas zu ändern)."""
+    v = version_info()
+    if not v["git"]:
+        raise ValueError("Dieses Verzeichnis ist keine git-Installation – bitte wie in der Anleitung neu installieren.")
+    try:
+        r = git("fetch", "--quiet", "origin", v["branch"])
+    except subprocess.TimeoutExpired:
+        raise ValueError("GitHub antwortet nicht (Zeitüberschreitung).") from None
+    if r.returncode != 0:
+        raise ValueError("GitHub nicht erreichbar: " + (r.stderr.strip().splitlines() or ["unbekannter Fehler"])[-1])
+    log = git("log", "--format=%h|%cs|%s", "HEAD..FETCH_HEAD").stdout.strip().splitlines()
+    changes = [dict(zip(("commit", "date", "subject"), (x.split("|", 2) + ["", ""])[:3])) for x in log]
+    return {**v, "available": len(changes), "changes": changes[:30]}
+
+
+def do_update():
+    """Aktualisiert auf den Stand von GitHub (nur vorwärts, lokale Änderungen bleiben unangetastet)."""
+    info = check_update()
+    if not info["available"]:
+        return info, "Bereits aktuell."
+    if info["local_changes"]:
+        raise ValueError("Im Programmverzeichnis wurden Dateien von Hand geändert – Update abgebrochen. "
+                         f"Im Terminal prüfen: git -C {REPO_DIR} status")
+    r = git("merge", "--ff-only", "FETCH_HEAD")
+    if r.returncode != 0:
+        raise ValueError("Update nicht möglich: " + (r.stderr.strip().splitlines() or ["unbekannter Fehler"])[-1])
+    return {**version_info(), "available": 0, "changes": []}, f"Aktualisiert ({info['available']} Änderung(en))."
+
+
 # =================================================================== Web
 class State:
     lock = threading.Lock()
     status = "idle"
     lines = []
     token = ""
+    restart = False
 
 
 LAST = time.time()
@@ -962,6 +1017,7 @@ def public_settings():
         "installed": os.path.exists(CONFIG_FILE),
         "root_cert": os.path.exists(root_cert_path()),
         "status": State.status,
+        "version": version_info(),
     }
 
 
@@ -1078,6 +1134,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True, **fetch_stack_services(str(data.get("address", "")))})
             except ValueError as e:
                 return self.send(200, {"ok": False, "error": str(e)})
+        if path == "/api/update-check":
+            try:
+                return self.send(200, {"ok": True, **check_update()})
+            except ValueError as e:
+                return self.send(200, {"ok": False, "error": str(e)})
+        if path == "/api/update":
+            with State.lock:
+                if State.status == "running":
+                    return self.send(200, {"ok": False, "error": "Es wird gerade angewendet – bitte danach aktualisieren."})
+            try:
+                info, msg = do_update()
+            except ValueError as e:
+                return self.send(200, {"ok": False, "error": str(e)})
+            restart = msg != "Bereits aktuell."
+            self.send(200, {"ok": True, "message": msg, "restart": restart, **info})
+            if restart:
+                # Verwaltung mit dem neuen Programmstand neu starten (gleicher Port, gleicher Zugang)
+                State.restart = True
+                SHUTDOWN.set()
+            return
         if path == "/api/apply":
             with State.lock:
                 if State.status == "running":
@@ -1091,7 +1167,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def serve(port):
-    State.token = secrets.token_urlsafe(24)
+    # Nach einem Update übernimmt der neue Prozess den Zugang, der Browser bleibt angemeldet
+    State.token = os.environ.pop("INTERNE_HTTPS_TOKEN", "") or secrets.token_urlsafe(24)
+    restarted = os.environ.pop("INTERNE_HTTPS_RESTARTED", "") == "1"
     ip, _ = default_route()
     tmp = tempfile.mkdtemp(prefix="ih-")
     try:
@@ -1109,6 +1187,8 @@ def serve(port):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+    if restarted:
+        print("Verwaltung nach dem Update neu gestartet – der Link von vorhin gilt weiter.", flush=True)
     print("\n" + "=" * 74)
     print(" INTERNE HTTPS – Verwaltung im Browser öffnen:\n")
     print(f"   https://{ip or '<IP-dieses-Servers>'}:{port}/?token={State.token}\n")
@@ -1130,6 +1210,9 @@ def serve(port):
     except KeyboardInterrupt:
         pass
     server.server_close()
+    if State.restart:
+        env = {**os.environ, "INTERNE_HTTPS_TOKEN": State.token, "INTERNE_HTTPS_RESTARTED": "1"}
+        os.execve(sys.executable, [sys.executable, os.path.join(HERE, "web.py"), "serve", "--port", str(port)], env)
     print("Verwaltung beendet.", flush=True)
     return 0
 

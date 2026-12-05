@@ -32,6 +32,7 @@
   nav.side .ico { width:20px; text-align:center; }
   nav.side .badge { margin-left:auto; font-size:.75rem; min-width:20px; text-align:center; padding:0 6px; border-radius:999px; background:var(--code); color:var(--muted); }
   nav.side .badge.err { background:var(--err); color:#fff; }
+  nav.side .badge.new { background:var(--ok); color:#fff; }
   main { padding:24px 28px 110px; max-width:900px; width:100%; }
   @media (max-width: 760px) {
     .layout { grid-template-columns:1fr; }
@@ -148,6 +149,7 @@
     <a href="#domain" data-page="domain"><span class="ico">🌐</span>Domain &amp; Zertifikat<span class="badge hidden" id="badge_domain"></span></a>
     <a href="#dns" data-page="dns"><span class="ico">🧭</span>Namensauflösung<span class="badge hidden" id="badge_dns"></span></a>
     <a href="#start" data-page="start"><span class="ico">⭐</span>Startseite<span class="badge hidden" id="badge_start"></span></a>
+    <a href="#update" data-page="update"><span class="ico">🔄</span>Update<span class="badge new hidden" id="badge_update">neu</span></a>
   </nav>
 
   <main>
@@ -156,6 +158,7 @@
     <!-- ===================== ÜBERSICHT ===================== -->
     <section data-page="uebersicht">
       <h1>Übersicht</h1>
+      <div class="banner ok hidden" id="ov_update"></div>
       <p class="lead">Geräte und Programme im Firmennetz unter <code>https://name.&lt;domain&gt;</code> – mit gültigem
         Zertifikat, ohne Browser-Warnung und ohne offenen Port.</p>
       <div class="stats">
@@ -293,6 +296,32 @@
     </section>
 
     </form>
+
+    <!-- ===================== UPDATE ===================== -->
+    <section data-page="update" class="hidden">
+      <h1>Update</h1>
+      <p class="lead">Interne HTTPS holt neue Versionen direkt von GitHub. Einstellungen, Zertifikate und die laufenden
+        Dienste bleiben dabei unverändert.</p>
+      <div class="banner ok hidden" id="upd_done"></div>
+      <div class="card">
+        <h2>Installierte Version</h2>
+        <table class="list" id="upd_version"></table>
+        <div class="actions" style="margin-top:14px">
+          <button type="button" class="secondary" id="upd_check">Nach Updates suchen</button>
+          <span class="muted" id="upd_status"></span>
+        </div>
+        <div class="error" id="upd_err"></div>
+      </div>
+      <div class="card hidden" id="upd_new">
+        <h2 id="upd_title">Neue Version verfügbar</h2>
+        <table class="list" id="upd_changes"></table>
+        <div class="actions" style="margin-top:14px">
+          <button type="button" id="upd_go">Jetzt aktualisieren</button>
+        </div>
+        <p class="hint">Die Verwaltung startet danach neu und lädt die Seite selbst neu. Neuerungen an Caddy, DNS und
+          Startseite werden mit dem nächsten <b>„Speichern und anwenden“</b> wirksam.</p>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -388,6 +417,7 @@ function go(page) {
   document.querySelectorAll("section[data-page]").forEach((s) => s.classList.toggle("hidden", s.dataset.page !== page));
   document.querySelectorAll("nav.side a").forEach((a) => a.classList.toggle("active", a.dataset.page === page));
   if (page === "uebersicht") renderOverview();
+  if (page === "update") renderVersion();
   if (location.hash !== "#" + page) history.replaceState(null, "", "#" + page);
   window.scrollTo(0, 0);
 }
@@ -440,6 +470,8 @@ function build() {
   $("scan_go").addEventListener("click", scanNetwork);
   $("stack_load").addEventListener("click", importStack);
   $("quit_btn").addEventListener("click", quitApp);
+  $("upd_check").addEventListener("click", () => checkUpdate(true));
+  $("upd_go").addEventListener("click", runUpdate);
   // Fehlermeldung eines Feldes ausblenden, sobald es geändert wird
   document.addEventListener("input", (ev) => {
     let n = ev.target.nextElementSibling;
@@ -450,6 +482,70 @@ function build() {
   show("loading", false); show("app", true); show("savebar", true);
   DIRTY = false;
   go(location.hash.slice(1) || (INFO.installed ? "uebersicht" : "domain"));
+  let justUpdated = "";
+  try { justUpdated = sessionStorage.getItem("ih_updated") || ""; sessionStorage.removeItem("ih_updated"); } catch (e) { /* egal */ }
+  if (justUpdated) {
+    $("upd_done").textContent = justUpdated + " Jetzt ist Version " + (INFO.version.commit || "?") +
+      " aktiv. Damit Neuerungen an Caddy, DNS und Startseite wirksam werden, unten „Speichern und anwenden“.";
+    show("upd_done", true);
+  }
+  checkUpdate(false);   // still im Hintergrund prüfen
+}
+
+/* ---------- Update ---------- */
+let UPD = null;
+function renderVersion() {
+  const v = INFO.version || {}, t = $("upd_version"); t.innerHTML = "";
+  if (!v.git) {
+    t.appendChild(el("tr", {}, [el("td", {class: "muted", text: "Diese Installation ist keine git-Kopie und kann hier nicht aktualisiert werden. Bitte wie in der Anleitung (curl … install.sh) neu installieren – die Einstellungen bleiben erhalten."})]));
+    $("upd_check").disabled = true; return;
+  }
+  const row = (k, val) => t.appendChild(el("tr", {}, [el("td", {class: "muted", text: k}), el("td", {text: val})]));
+  row("Version", v.commit + " vom " + v.date);
+  row("Letzte Änderung", v.subject);
+  if (v.local_changes) row("Hinweis", "Dateien im Programmverzeichnis wurden von Hand geändert – ein Update ist dann gesperrt.");
+}
+async function checkUpdate(manual) {
+  if (!INFO.version || !INFO.version.git) { if (manual) renderVersion(); return; }
+  $("upd_err").textContent = ""; $("upd_status").textContent = "Suche …"; $("upd_check").disabled = true;
+  let r;
+  try { r = await api("/api/update-check", {}); } catch (e) { r = {ok: false, error: "Keine Antwort."}; }
+  $("upd_check").disabled = false; $("upd_status").textContent = "";
+  if (!r.ok) { if (manual) $("upd_err").textContent = r.error; return; }
+  UPD = r;
+  const n = r.available;
+  show("badge_update", n > 0);
+  show("upd_new", n > 0);
+  show("ov_update", n > 0);
+  $("upd_status").textContent = n ? "" : "✓ Aktuell – keine neue Version.";
+  if (n) {
+    $("upd_title").textContent = n === 1 ? "1 neue Änderung verfügbar" : n + " neue Änderungen verfügbar";
+    const t = $("upd_changes"); t.innerHTML = "";
+    for (const c of r.changes) t.appendChild(el("tr", {}, [el("td", {class: "muted", style: "white-space:nowrap", text: c.date}), el("td", {text: c.subject})]));
+    $("ov_update").innerHTML = "";
+    $("ov_update").append("Neue Version von Interne HTTPS verfügbar. ", el("a", {href: "#update", text: "Zum Update"}));
+  }
+}
+async function runUpdate() {
+  if (DIRTY && !confirm("Es gibt nicht gespeicherte Änderungen. Sie gehen beim Neustart verloren. Trotzdem aktualisieren?")) return;
+  $("upd_go").disabled = true; $("upd_err").textContent = "";
+  $("upd_status").textContent = "Aktualisiere …";
+  let r;
+  try { r = await api("/api/update", {}); } catch (e) { r = {ok: false, error: "Keine Antwort."}; }
+  if (!r.ok) { $("upd_go").disabled = false; $("upd_status").textContent = ""; $("upd_err").textContent = r.error; return; }
+  if (!r.restart) { $("upd_status").textContent = r.message; show("upd_new", false); return; }
+  $("upd_status").textContent = "Aktualisiert – Verwaltung startet neu …";
+  DIRTY = false;
+  try { sessionStorage.setItem("ih_updated", r.message); } catch (e) { /* egal */ }
+  // warten, bis der neue Prozess antwortet, dann neu laden
+  const t0 = Date.now();
+  await new Promise((res) => setTimeout(res, 2500));
+  while (Date.now() - t0 < 60000) {
+    try { const x = await fetch("/api/info", {cache: "no-store"}); if (x.ok) { location.hash = "update"; location.reload(); return; } } catch (e) { /* startet noch */ }
+    await new Promise((res) => setTimeout(res, 1000));
+  }
+  $("upd_status").textContent = "";
+  $("upd_err").textContent = "Die Verwaltung antwortet nicht. Im Terminal neu starten: sudo interne-https";
 }
 
 function buildCreds() {
