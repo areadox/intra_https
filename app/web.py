@@ -490,7 +490,7 @@ def render_start_page(cfg):
     import html
     title = html.escape(cfg.get("start_title") or "Dienste im Firmennetz")
     tiles = "\n".join(
-        f'      <a class="tile" href="{html.escape(service_url(cfg, s))}"><b>{html.escape(s["title"])}</b>'
+        f'      <a class="tile" href="{html.escape(service_url(cfg, s))}" target="_blank" rel="noopener"><b>{html.escape(s["title"])}</b>'
         f'<small>{html.escape(s.get("description") or s["subdomain"] + "." + cfg["domain"])}</small></a>'
         for s in cfg["services"]) or "      <p>Noch keine Dienste eingetragen.</p>"
     return f"""<!doctype html>
