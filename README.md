@@ -234,3 +234,13 @@ Der Befehl entfernt die Container und **löscht den öffentlichen DNS-Eintrag** 
   sudo docker logs interne-https-dyndns
   ```
 - **Sichern:** Alles Wichtige liegt in `/opt/interne-https`. Die Datei `config.json` enthält das API-Token und ist nur für root lesbar.
+
+## Lizenz
+
+Copyright (C) 2026 areadox
+
+Interne HTTPS ist freie Software: Du darfst es unter den Bedingungen der **GNU General Public License Version 3** oder (nach deiner Wahl) jeder späteren Version weitergeben und verändern. Den vollständigen Text enthält die Datei [LICENSE](LICENSE). SPDX: `GPL-3.0-or-later`.
+
+Das Programm wird ohne jede Gewährleistung bereitgestellt.
+
+Fremdkomponenten werden nicht mitgeliefert, sondern beim Einrichten geladen und behalten ihre eigenen Lizenzen. Dazu gehören Caddy und caddy-dynamicdns (Apache-2.0), die caddy-dns- und libdns-Module (MIT bzw. Apache-2.0) sowie CoreDNS (Apache-2.0).

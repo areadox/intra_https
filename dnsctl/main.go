@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 areadox
+
 // dnsctl – zeigt oder löscht A-Einträge beim DNS-Anbieter.
 //
 // Nutzt dieselben libdns-Bibliotheken wie die Caddy-DNS-Plugins. Wird beim
