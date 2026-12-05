@@ -68,13 +68,12 @@ sudo /opt/skripte/interne-https/interne-https.sh
 
 1. **Hetzner Console:** Projekt anlegen → *DNS* → Zone `auto-wilde.eu` anlegen. Liegt die Domain bei einem anderen Anbieter, trägst du dort die Nameserver von Hetzner ein. Vorher die vorhandenen Einträge (Website, MX) in die Hetzner-Zone übernehmen.
 2. Im selben Projekt unter *Sicherheit → API-Tokens* ein Token mit **Lesen & Schreiben** erstellen.
-3. In der Verwaltung:
-   - **Domain:** `intern.auto-wilde.eu`
-   - **Anbieter:** Hetzner, dazu das Token
-   - **„Öffentlicher DNS-Eintrag, automatisch gepflegt“** oder **„Nur internes DNS“** wählen (siehe unten)
-4. **Dienste** eintragen, z. B. Proxmox mit Adresse `https://192.168.1.5:8006` und Haken bei „Zertifikat des Geräts nicht prüfen“. Daraus wird `https://proxmox.intern.auto-wilde.eu`.
-   Einfacher geht es mit **„Netzwerk durchsuchen …“**: Das Tool sucht im eigenen Netz nach Geräten mit Weboberfläche und zeigt sie als Liste mit Gerätename, Adresse und Seitentitel. Gesucht wird unter anderem nach Proxmox, Jellyfin, Synology, Home Assistant, Plex, Portainer und auf den Ports 80, 443 und 8080. Ein Klick auf **„Hinzufügen“** legt den Eintrag fertig an, bei selbstsignierten Geräten (HTTPS) gleich mit dem passenden Haken. Bereits eingetragene Geräte sind markiert. Die Suche dauert für ein normales Heimnetz (`/24`) etwa 10–30 Sekunden.
-5. **Speichern und anwenden.** Beim ersten Mal wird Caddy mit dem DNS-Plugin gebaut, das dauert 3–10 Minuten, mit einem CPU-Kern auch länger. Der letzte Schritt `go build …` zeigt dabei minutenlang keine Ausgabe, das ist normal. Das Zertifikat kommt danach im Hintergrund, bei netcup kann das bis zu 15 Minuten dauern.
+3. In der Verwaltung (links das Menü *Übersicht · Dienste · Domain & Zertifikat · Namensauflösung · Startseite*; die *Übersicht* zeigt mit einer Checkliste, was noch fehlt):
+   - **Domain & Zertifikat:** Domain `intern.auto-wilde.eu`, Anbieter Hetzner, dazu das Token
+   - **Namensauflösung:** „Öffentlicher DNS-Eintrag, automatisch“, „Pi-hole im Netz“ oder „Eigener DNS-Server hier“ wählen (siehe unten)
+4. Unter **Dienste** über **„+ Hinzufügen“** eintragen, z. B. Proxmox mit Adresse `https://192.168.1.5:8006` und Haken bei „Zertifikat des Geräts nicht prüfen“. Daraus wird `https://proxmox.intern.auto-wilde.eu`.
+   Einfacher geht es mit **„+ Hinzufügen → Netzwerk durchsuchen“**: Das Tool sucht im eigenen Netz nach Geräten mit Weboberfläche und zeigt sie als Liste mit Gerätename, Adresse und Seitentitel. Gesucht wird unter anderem nach Proxmox, Jellyfin, Synology, Home Assistant, Plex, Portainer und auf den Ports 80, 443 und 8080. Ein Klick auf **„Hinzufügen“** legt den Eintrag fertig an, bei selbstsignierten Geräten (HTTPS) gleich mit dem passenden Haken. Bereits eingetragene Geräte sind markiert. Die Suche dauert für ein normales Heimnetz (`/24`) etwa 10–30 Sekunden.
+5. Unten rechts **„Speichern und anwenden“**. Fehlt noch etwas, springt die Verwaltung auf die betroffene Seite, im Menü steht ein roter Zähler. Beim ersten Mal wird Caddy mit dem DNS-Plugin gebaut, das dauert 3–10 Minuten, mit einem CPU-Kern auch länger. Der letzte Schritt `go build …` zeigt dabei minutenlang keine Ausgabe, das ist normal. Das Zertifikat kommt danach im Hintergrund, bei netcup kann das bis zu 15 Minuten dauern.
 6. **Fritzbox und andere Router mit DNS-Rebind-Schutz:** Unter *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz* trägst du `intern.auto-wilde.eu` als Ausnahme ein. Sonst lösen die Namen im Netz nicht auf.
 
 ## Nur internes DNS (kein öffentlicher Eintrag)
@@ -162,7 +161,7 @@ Läuft der **Docker-Stack** auf einem anderen Server, z. B. einem eigenen Proxmo
    - Hilfeseite eingeschaltet lassen
 
    Dadurch kennen Paperless und Vaultwarden ihre HTTPS-Adressen, und Hilfeseite, Heimdall-Kacheln und Zugangsdatenblatt zeigen die richtigen Links. AdGuard bzw. Pi-hole im Stack lösen die Domain auf den Interne-HTTPS-Server auf.
-2. **In Interne HTTPS:** Unter *Dienste* auf **„Dienste aus Docker-Stack übernehmen …“** klicken und die IP des Stack-Servers eingeben, z. B. `192.168.0.30`. Alle Dienste werden mit den passenden Einstellungen übernommen, auch die Optionen für Zertifikat und Host-Header. Bringt der Stack Heimdall mit, wird Heimdall die Startseite unter `start.<domain>`.
+2. **In Interne HTTPS:** Unter *Dienste* auf **„+ Hinzufügen → Aus Docker-Stack übernehmen“** klicken und die IP des Stack-Servers eingeben, z. B. `192.168.0.30`. Alle Dienste werden mit den passenden Einstellungen übernommen, auch die Optionen für Zertifikat und Host-Header. Bringt der Stack Heimdall mit, wird Heimdall die Startseite unter `start.<domain>`.
 3. **Speichern und anwenden.**
 
 Kommen im Stack später Dienste dazu, klickst du in Interne HTTPS erneut auf „übernehmen“. Bereits vorhandene Dienste werden dabei übersprungen.
