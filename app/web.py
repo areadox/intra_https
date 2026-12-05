@@ -27,6 +27,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -1212,6 +1213,9 @@ def serve(port):
         server.shutdown()
 
     threading.Thread(target=watchdog, daemon=True).start()
+    # Terminal geschlossen oder "kill": sauber beenden (Zertifikat aufräumen)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: SHUTDOWN.set())
     try:
         server.serve_forever()
     except KeyboardInterrupt:
