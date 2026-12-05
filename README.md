@@ -73,6 +73,7 @@ sudo /opt/skripte/interne-https/interne-https.sh
    - **Anbieter:** Hetzner, dazu das Token
    - **„Öffentlicher DNS-Eintrag, automatisch gepflegt“** oder **„Nur internes DNS“** wählen (siehe unten)
 4. **Dienste** eintragen, z. B. Proxmox mit Adresse `https://192.168.1.5:8006` und Haken bei „Zertifikat des Geräts nicht prüfen“. Daraus wird `https://proxmox.intern.auto-wilde.eu`.
+   Einfacher geht es mit **„Netzwerk durchsuchen …“**: Das Tool sucht im eigenen Netz nach Geräten mit Weboberfläche und zeigt sie als Liste mit Gerätename, Adresse und Seitentitel. Gesucht wird unter anderem nach Proxmox, Jellyfin, Synology, Home Assistant, Plex, Portainer und auf den Ports 80, 443 und 8080. Ein Klick auf **„Hinzufügen“** legt den Eintrag fertig an, bei selbstsignierten Geräten (HTTPS) gleich mit dem passenden Haken. Bereits eingetragene Geräte sind markiert. Die Suche dauert für ein normales Heimnetz (`/24`) etwa 10–30 Sekunden.
 5. **Speichern und anwenden.** Beim ersten Mal wird Caddy mit dem DNS-Plugin gebaut, das dauert 3–10 Minuten, mit einem CPU-Kern auch länger. Der letzte Schritt `go build …` zeigt dabei minutenlang keine Ausgabe, das ist normal. Das Zertifikat kommt danach im Hintergrund, bei netcup kann das bis zu 15 Minuten dauern.
 6. **Fritzbox und andere Router mit DNS-Rebind-Schutz:** Unter *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz* trägst du `intern.auto-wilde.eu` als Ausnahme ein. Sonst lösen die Namen im Netz nicht auf.
 

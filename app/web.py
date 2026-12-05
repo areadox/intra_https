@@ -27,6 +27,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -194,6 +195,17 @@ def current_ip(cfg):
         except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
             pass
     return default_route()[0]
+
+
+def local_subnet():
+    """Netz der Standard-Netzwerkkarte, z.B. 192.168.0.0/24."""
+    ip, iface = default_route()
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", iface], capture_output=True, text=True,
+                             timeout=5).stdout.split()
+        return str(ipaddress.ip_interface(out[out.index("inet") + 1]).network)
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return f"{ip.rsplit('.', 1)[0]}.0/24" if ip else ""
 
 
 def default_gateway():
@@ -543,8 +555,9 @@ def pihole_request(base, method, path, body=None, sid=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + path, data=data, method=method,
                                  headers={"Content-Type": "application/json", **({"X-FTL-SID": sid} if sid else {})})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
     try:
-        with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
+        with opener.open(req, timeout=20) as r:
             raw = r.read()
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
@@ -659,6 +672,109 @@ def manage_sync_timer(enable, log):
         subprocess.run(["systemctl", "daemon-reload"], capture_output=True)
 
 
+# ============================================================ Netzwerk-Übersicht
+# Port -> (bevorzugtes Protokoll, typischer Dienst)
+SCAN_PORTS = {
+    80: ("http", ""), 443: ("https", ""), 8080: ("http", ""), 8443: ("https", ""),
+    8006: ("https", "Proxmox"), 8007: ("https", "Proxmox Backup"), 8096: ("http", "Jellyfin"),
+    8920: ("https", "Jellyfin"), 32400: ("http", "Plex"), 5000: ("http", "Synology"), 5001: ("https", "Synology"),
+    8123: ("http", "Home Assistant"), 9443: ("https", "Portainer"), 9000: ("http", ""), 3000: ("http", ""),
+    8000: ("http", ""), 8081: ("http", ""), 8090: ("http", ""), 2283: ("http", "Immich"), 8082: ("http", ""),
+    8989: ("http", "Sonarr"), 7878: ("http", "Radarr"), 9091: ("http", "Transmission"), 8384: ("http", "Syncthing"),
+    3001: ("http", "Uptime Kuma"), 81: ("http", ""), 8888: ("http", ""), 10000: ("https", "Webmin"),
+}
+
+
+def _port_open(ip, port, timeout=0.4):
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _page_info(url):
+    """Status, Titel und Weiterleitung einer Seite (Zertifikat wird nicht geprüft)."""
+    import urllib.request
+    import urllib.error
+    import html as htmllib
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    # ProxyHandler({}): Geräte im eigenen Netz nie über einen evtl. gesetzten Proxy ansprechen
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect,
+                                         urllib.request.HTTPSHandler(context=ctx))
+
+    def fetch(u):
+        try:
+            r = opener.open(urllib.request.Request(u, headers={"User-Agent": "interne-https"}), timeout=3)
+            return r.read(65536), r.status, ""
+        except urllib.error.HTTPError as e:   # auch 3xx landen hier (keine automatische Weiterleitung)
+            return (e.read(65536) if e.fp else b""), e.code, e.headers.get("Location", "")
+    try:
+        body, status, loc = fetch(url)
+    except Exception:  # noqa: BLE001 – kein Webserver bzw. falsches Protokoll
+        return None
+    if 300 <= status < 400 and loc:
+        # einmal folgen, um den Seitentitel zu bekommen (nur auf demselben Gerät)
+        from urllib.parse import urljoin
+        target = urljoin(url + "/", loc)
+        if urlparse(target).hostname == urlparse(url).hostname:
+            try:
+                body = fetch(target)[0]
+            except Exception:  # noqa: BLE001
+                pass
+    m = re.search(rb"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+    title = htmllib.unescape(m.group(1).decode("utf-8", "replace")).strip()[:80] if m else ""
+    return {"status": status, "title": re.sub(r"\s+", " ", title), "location": loc}
+
+
+def scan_network(cidr):
+    """Sucht im Netz nach Geräten mit Weboberfläche. Rückgabe: Liste von Funden."""
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        net = ipaddress.ip_network(cidr, strict=False)
+    except ValueError:
+        raise ValueError("Netz wie 192.168.0.0/24 angeben.") from None
+    if net.version != 4 or net.num_addresses > 1024 or not net.is_private:
+        raise ValueError("Bitte ein privates IPv4-Netz mit höchstens 1024 Adressen, z.B. 192.168.0.0/24.")
+    hosts = [str(h) for h in net.hosts()]
+    with ThreadPoolExecutor(max_workers=256) as ex:
+        checks = [(ip, port) for ip in hosts for port in SCAN_PORTS]
+        open_ = [c for c, ok in zip(checks, ex.map(lambda c: _port_open(*c), checks)) if ok]
+
+    def probe(c):
+        ip, port = c
+        proto, known = SCAN_PORTS[port]
+        for scheme in (proto, "https" if proto == "http" else "http"):
+            url = f"{scheme}://{ip}" + ("" if (scheme, port) in (("http", 80), ("https", 443)) else f":{port}")
+            info = _page_info(url)
+            if info:
+                return {"ip": ip, "port": port, "url": url, "known": known, **info}
+        return None
+
+    def name_of(ip):
+        try:
+            return socket.gethostbyaddr(ip)[0]
+        except OSError:
+            return ""
+    with ThreadPoolExecutor(max_workers=64) as ex:
+        found = [f for f in ex.map(probe, open_) if f]
+        names = dict(zip({f["ip"] for f in found}, ex.map(name_of, {f["ip"] for f in found})))
+    own = default_route()[0]
+    for f in found:
+        f["hostname"] = names.get(f["ip"], "")
+        f["self"] = f["ip"] == own
+        short = f["hostname"].split(".")[0] if f["hostname"] else ""
+        f["suggest"] = f["known"] or (f["title"] if 0 < len(f["title"]) <= 30 else "") or short or f"Gerät {f['ip']}"
+    found.sort(key=lambda f: (tuple(int(x) for x in f["ip"].split(".")), f["port"]))
+    return found
+
+
 # ======================================================= Dienste aus dem Docker-Stack
 def fetch_stack_services(address):
     """Liest http://<address>/dienste.json eines Docker-Stacks (Hilfeseiten-Port, Standard 8082)."""
@@ -669,7 +785,8 @@ def fetch_stack_services(address):
     if ":" not in address:
         address += ":8082"
     try:
-        with urllib.request.urlopen(f"http://{address}/dienste.json", timeout=10) as r:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://{address}/dienste.json", timeout=10) as r:
             data = json.loads(r.read(200_000))
     except Exception as e:  # noqa: BLE001
         raise ValueError(f"Liste unter http://{address}/dienste.json nicht abrufbar ({e}). Läuft der Stack mit "
@@ -805,6 +922,7 @@ def public_settings():
         "providers": [{"id": k, "title": v[0], "keys": v[2]} for k, v in PROVIDERS.items()],
         "server_ip": ip,
         "gateway": default_gateway(),
+        "subnet": local_subnet(),
         "interface": iface,
         "ip_dynamic": ip_is_dynamic(ip) if ip else False,
         "installed": os.path.exists(CONFIG_FILE),
@@ -913,6 +1031,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length) or b"{}")
         except (ValueError, json.JSONDecodeError):
             return self.send(400, {"error": "Ungültige Anfrage"})
+        if path == "/api/scan":
+            try:
+                cidr = str(data.get("cidr", "")).strip()
+                started = time.time()
+                found = scan_network(cidr)
+                return self.send(200, {"ok": True, "found": found, "seconds": round(time.time() - started)})
+            except ValueError as e:
+                return self.send(200, {"ok": False, "error": str(e)})
         if path == "/api/import-stack":
             try:
                 return self.send(200, {"ok": True, **fetch_stack_services(str(data.get("address", "")))})

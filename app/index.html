@@ -40,6 +40,11 @@
   .svc .head { display:flex; justify-content:space-between; align-items:center; margin-top:8px; gap:8px; }
   .svc .preview { font-weight:600; word-break:break-all; }
   .svc .checks { display:flex; flex-wrap:wrap; gap:0 18px; }
+  #scan_result table { margin-top:8px; font-size:.92rem; }
+  #scan_result td { padding:6px 4px; vertical-align:middle; }
+  #scan_result td:first-child { width:auto; color:var(--text); }
+  #scan_result .sub { color:var(--muted); font-size:.85rem; word-break:break-all; }
+  #scan_result .done { color:var(--ok); font-size:.85rem; white-space:nowrap; }
   .status { display:flex; align-items:center; gap:10px; font-weight:600; }
   .spinner { width:16px; height:16px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin 1s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
@@ -146,7 +151,18 @@
       <div id="services"></div>
       <div class="actions">
         <button type="button" class="secondary" id="svc_add">+ Dienst hinzufügen</button>
+        <button type="button" class="secondary" id="scan_btn">Netzwerk durchsuchen …</button>
         <button type="button" class="secondary" id="stack_btn">Dienste aus Docker-Stack übernehmen …</button>
+      </div>
+      <div id="scan_box" class="banner hidden">
+        <label class="field" for="scan_cidr" style="margin-top:0">Netz durchsuchen</label>
+        <div class="actions"><input type="text" id="scan_cidr" style="flex:1 1 200px" placeholder="z.B. 192.168.0.0/24">
+          <button type="button" id="scan_go">Suchen</button></div>
+        <p class="hint">Sucht Geräte mit Weboberfläche (u.a. Proxmox, Jellyfin, Synology, Home Assistant, Plex, Portainer,
+          Port 80/443/8080). Dauert ca. 10–30 Sekunden.</p>
+        <div class="error" id="scan_err"></div>
+        <div id="scan_status" class="hint"></div>
+        <div id="scan_result"></div>
       </div>
       <div id="stack_box" class="banner hidden">
         <label class="field" for="stack_addr" style="margin-top:0">Adresse des Servers mit dem Docker-Stack</label>
@@ -246,6 +262,8 @@ function build() {
   for (const id of ["domain", "start_page", "zone"]) $(id).addEventListener("input", update);
   $("svc_add").addEventListener("click", () => addService());
   $("stack_btn").addEventListener("click", () => { show("stack_box", true); $("stack_addr").focus(); });
+  $("scan_btn").addEventListener("click", () => { show("scan_box", true); if (!$("scan_cidr").value) $("scan_cidr").value = INFO.subnet || ""; });
+  $("scan_go").addEventListener("click", scanNetwork);
   $("stack_load").addEventListener("click", importStack);
   buildCreds(); update();
   show("loading", false); show("form", true);
@@ -333,6 +351,50 @@ function addService(s = {}) {
   box._upd = upd;
   $("services").appendChild(box);
   upd();
+}
+
+function existingUrls() {
+  return new Set(Array.from(document.querySelectorAll("#services [data-f=url]")).map((i) => i.value.trim().replace(/\/$/, "")).filter((x) => x));
+}
+
+async function scanNetwork() {
+  $("scan_err").textContent = ""; $("scan_result").innerHTML = "";
+  $("scan_go").disabled = true;
+  const t0 = Date.now();
+  const tick = setInterval(() => { $("scan_status").textContent = "Suche läuft … " + Math.round((Date.now() - t0) / 1000) + " s"; }, 500);
+  let r;
+  try { r = await api("/api/scan", {cidr: $("scan_cidr").value}); }
+  finally { clearInterval(tick); $("scan_go").disabled = false; }
+  if (!r.ok) { $("scan_status").textContent = ""; $("scan_err").textContent = r.error; return; }
+  $("scan_status").textContent = r.found.length + " Weboberfläche(n) gefunden (" + r.seconds + " s).";
+  const have = existingUrls();
+  const t = el("table");
+  for (const f of r.found) {
+    const label = f.hostname ? f.hostname.replace(/\.$/, "") : f.ip;
+    const info = [f.title, f.known && !f.title.includes(f.known) ? f.known : "", f.self ? "dieser Server" : "",
+                  f.status >= 300 && f.status < 400 && f.location ? "leitet weiter auf " + f.location : ""].filter((x) => x).join(" · ");
+    const cell = el("td");
+    if (have.has(f.url)) {
+      cell.appendChild(el("span", {class: "done", text: "✓ eingetragen"}));
+    } else {
+      const b = el("button", {type: "button", class: "secondary small", text: "Hinzufügen"});
+      b.addEventListener("click", () => {
+        // leere Zeile wiederverwenden
+        document.querySelectorAll("#services .svc").forEach((x) => {
+          if (!x.querySelector("[data-f=title]").value.trim() && !x.querySelector("[data-f=url]").value.trim()) x.remove();
+        });
+        addService({title: f.suggest, url: f.url, insecure: f.url.startsWith("https://")});
+        cell.innerHTML = ""; cell.appendChild(el("span", {class: "done", text: "✓ hinzugefügt"}));
+        const rows = document.querySelectorAll("#services .svc");
+        rows[rows.length - 1].scrollIntoView({behavior: "smooth", block: "center"});
+      });
+      cell.appendChild(b);
+    }
+    t.appendChild(el("tr", {}, [
+      el("td", {}, [el("b", {text: label}), el("div", {class: "sub", text: f.url})]),
+      el("td", {class: "sub", text: info || "–"}), cell]));
+  }
+  $("scan_result").appendChild(t);
 }
 
 async function importStack() {
