@@ -387,7 +387,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 let INFO = null, logNext = 0, RUN_START = 0, LAST_LINE = 0, DIRTY = false;
-const PAGES = ["uebersicht", "dienste", "domain", "dns", "start"];
+const PAGES = ["uebersicht", "dienste", "domain", "dns", "start", "update"];
 // Fehler-Schlüssel -> Seite
 const ERR_PAGE = {domain: "domain", zone: "domain", acme_email: "domain", provider: "domain", dns_mode: "dns",
                   local_ip: "dns", upstream_dns: "dns", pihole_url: "dns", pihole_password: "dns"};
