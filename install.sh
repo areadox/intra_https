@@ -3,17 +3,20 @@
 # INTERNE HTTPS – SCHNELLINSTALLATION
 # =============================================
 # Aktualisiert das System, installiert git, holt das Repository nach
-# /opt/skripte und öffnet die Verwaltung im Browser.
+# /opt/intra_https und öffnet die Verwaltung im Browser.
 #
-#   curl -fsSL https://raw.githubusercontent.com/areadox/Skripte/main/interne-https/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/areadox/intra_https/main/install.sh | sudo bash
 #
 # Option: --no-upgrade   System nicht aktualisieren
+# Danach genügt zum Öffnen:   sudo interne-https
+# Aktualisieren:              sudo interne-https update
 # =============================================
 
 set -euo pipefail
 
-REPO_URL="https://github.com/areadox/Skripte.git"
-DIR="/opt/skripte"
+REPO_URL="https://github.com/areadox/intra_https.git"
+DIR="/opt/intra_https"
+OLD_DIR="/opt/skripte/interne-https"          # frühere Installation im Repository "Skripte"
 UPGRADE=true
 [[ "${1:-}" == "--no-upgrade" ]] && UPGRADE=false
 
@@ -45,9 +48,19 @@ else
     info "Repository holen nach $DIR ..."
     git clone --depth 1 "$REPO_URL" "$DIR"
 fi
-chmod +x "$DIR/interne-https/interne-https.sh"
-ok "Dateien liegen in $DIR/interne-https"
+chmod +x "$DIR/interne-https.sh"
+ln -sf "$DIR/interne-https.sh" /usr/local/bin/interne-https
+ok "Installiert in $DIR (Befehl: sudo interne-https)"
+
+# Umzug von /opt/skripte/interne-https: Daten in /opt/interne-https bleiben, nur der
+# Pi-hole-Abgleich zeigt noch auf den alten Ort.
+UNIT=/etc/systemd/system/interne-https-sync.service
+if [[ -f "$UNIT" ]] && grep -q "$OLD_DIR/" "$UNIT"; then
+    sed -i "s#$OLD_DIR/#$DIR/#g" "$UNIT"
+    systemctl daemon-reload || true
+    ok "Pi-hole-Abgleich auf $DIR umgestellt"
+fi
 
 [[ -f /var/run/reboot-required ]] && warn "Das System-Update braucht einen Neustart – nach der Einrichtung: sudo reboot"
 
-exec "$DIR/interne-https/interne-https.sh"
+exec "$DIR/interne-https.sh"

@@ -7,7 +7,7 @@ Macht Geräte und Programme im Firmennetz unter **`https://name.intern.firma.de`
 
 Die Adressen bekommen ein **gültiges Let's-Encrypt-Zertifikat**, ohne Browser-Warnung, ohne offenen Port im Router und ohne feste IP. Verwaltet wird alles über eine **Weboberfläche**.
 
-Das Projekt ist eigenständig. Es braucht nur Docker, das bei Bedarf automatisch installiert wird.
+Das Projekt ist eigenständig. Es braucht nur Docker, das bei Bedarf automatisch installiert wird. Mit dem [Docker-Stack](https://github.com/areadox/Skripte) arbeitet es auf Wunsch zusammen, siehe [unten](#mit-dem-docker-stack-verbinden).
 
 ## So funktioniert es
 
@@ -42,15 +42,15 @@ Browser ──https://proxmox.intern.firma.de──▶ Caddy (dieser Server) ─
   | deSEC | Token |
 
   Ohne DNS-API, z. B. bei Strato, gibt es die Option **„Eigene Zertifizierungsstelle“**. Dann muss das Root-Zertifikat auf allen Geräten installiert werden.
-- **Ports 80 und 443** müssen auf dem Server frei sein. Nicht zusammen mit dem Docker-Stack aus diesem Repository auf demselben Server betreiben, denn der bringt sein eigenes Caddy mit.
+- **Ports 80 und 443** müssen auf dem Server frei sein. Nicht zusammen mit dem Docker-Stack auf demselben Server betreiben, denn der bringt sein eigenes Caddy mit.
 
 ## Installation
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/areadox/Skripte/main/interne-https/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/areadox/intra_https/main/install.sh | sudo bash
 ```
 
-Der Befehl aktualisiert das System, installiert git, holt das Repository nach `/opt/skripte` und installiert Docker. Danach erscheint im Terminal ein Link zur Verwaltung, z. B. `https://192.168.1.10:8899/?token=…`. Den öffnest du im Browser und bestätigst einmal die Zertifikatswarnung, die gilt nur für die Verwaltungsseite.
+Der Befehl aktualisiert das System, installiert git, holt das Repository nach `/opt/intra_https`, legt den Befehl `interne-https` an und installiert Docker. Danach erscheint im Terminal ein Link zur Verwaltung, z. B. `https://192.168.1.10:8899/?token=…`. Den öffnest du im Browser und bestätigst einmal die Zertifikatswarnung, die gilt nur für die Verwaltungsseite.
 
 Oder Schritt für Schritt:
 
@@ -58,10 +58,10 @@ Oder Schritt für Schritt:
 sudo apt update && sudo apt full-upgrade -y && sudo apt install -y git
 ```
 ```bash
-sudo git clone https://github.com/areadox/Skripte.git /opt/skripte
+sudo git clone https://github.com/areadox/intra_https.git /opt/intra_https
 ```
 ```bash
-sudo /opt/skripte/interne-https/interne-https.sh
+sudo /opt/intra_https/interne-https.sh
 ```
 
 ## Einrichten (Beispiel mit Hetzner)
@@ -150,9 +150,9 @@ Oben muss die IP des Pi-hole stehen, als Antwort `192.168.0.47`.
 - **Bei Ausfall:** Ist dieser Server einmal aus, funktioniert das restliche Internet im Netz über Pi-hole weiter. Nur die internen Adressen sind dann nicht erreichbar.
 - **Feste IP:** Die IP dieses Servers steht fest in der Pi-hole-Zeile. Sie muss deshalb im Router fest reserviert sein. Ändert sie sich, die Zeile in Pi-hole anpassen.
 
-## Mit dem Docker-Stack aus diesem Repository verbinden
+## Mit dem Docker-Stack verbinden
 
-Läuft der **Docker-Stack** auf einem anderen Server, z. B. einem eigenen Proxmox-Container, kann Interne HTTPS dessen Dienste per HTTPS bereitstellen. Dann braucht der Stack keine eigene Domain und kein eigenes Zertifikat.
+Läuft der **Docker-Stack** aus [areadox/Skripte](https://github.com/areadox/Skripte) auf einem anderen Server, z. B. einem eigenen Proxmox-Container, kann Interne HTTPS dessen Dienste per HTTPS bereitstellen. Dann braucht der Stack keine eigene Domain und kein eigenes Zertifikat.
 
 1. **Im Docker-Stack** (`sudo ./Docker_stack.sh --web`):
    - bei der Domain nichts eintragen
@@ -164,14 +164,26 @@ Läuft der **Docker-Stack** auf einem anderen Server, z. B. einem eigenen Proxmo
 2. **In Interne HTTPS:** Unter *Dienste* auf **„+ Hinzufügen → Aus Docker-Stack übernehmen“** klicken und die IP des Stack-Servers eingeben, z. B. `192.168.0.30`. Alle Dienste werden mit den passenden Einstellungen übernommen, auch die Optionen für Zertifikat und Host-Header. Bringt der Stack Heimdall mit, wird Heimdall die Startseite unter `start.<domain>`.
 3. **Speichern und anwenden.**
 
-Kommen im Stack später Dienste dazu, klickst du in Interne HTTPS erneut auf „übernehmen“. Bereits vorhandene Dienste werden dabei übersprungen.
+Kommen im Stack später Dienste dazu, klickst du in Interne HTTPS erneut auf „übernehmen“. Bereits vorhandene Dienste werden dabei übersprungen, fehlende Startpfade (z. B. `/admin/` bei Pi-hole) ergänzt.
+
+Beide Projekte lassen sich unabhängig aktualisieren. Sie hängen nur über die Dienste-Liste `dienste.json` zusammen, deren Format in [STACK-SCHNITTSTELLE.md](STACK-SCHNITTSTELLE.md) festgelegt ist.
 
 > Das zentrale Login (Authelia) des Stacks funktioniert in dieser Variante nicht, denn es braucht die eigene Domain im Stack.
+
+## Aktualisieren
+
+```bash
+sudo interne-https update
+```
+
+Holt die neueste Version. Einstellungen, Zertifikate und Container bleiben unverändert, Neuerungen werden beim nächsten *Speichern und anwenden* bzw. mit `sudo interne-https apply` wirksam.
+
+**Umzug von der früheren Installation** unter `/opt/skripte/interne-https`: einfach die Installation oben ausführen. Die Einstellungen in `/opt/interne-https` werden übernommen, der Pi-hole-Abgleich wird umgestellt.
 
 ## Später ändern
 
 ```bash
-sudo /opt/skripte/interne-https/interne-https.sh
+sudo interne-https
 ```
 
 Die Verwaltung öffnet sich wieder mit den gespeicherten Einstellungen. Gespeicherte Zugangsdaten bleiben erhalten, wenn das Feld leer bleibt. Nach 60 Minuten ohne Aktivität beendet sie sich selbst.
@@ -179,7 +191,7 @@ Die Verwaltung öffnet sich wieder mit den gespeicherten Einstellungen. Gespeich
 **Ohne Weboberfläche:** `/opt/interne-https/config.json` bearbeiten und anwenden:
 
 ```bash
-sudo /opt/skripte/interne-https/interne-https.sh apply
+sudo interne-https apply
 ```
 
 ```json
@@ -194,7 +206,7 @@ Lehnt Caddy eine neue Konfiguration ab, bleibt die vorherige aktiv.
 ## Deinstallieren
 
 ```bash
-sudo /opt/skripte/interne-https/interne-https.sh uninstall
+sudo interne-https uninstall
 ```
 
 Der Befehl entfernt die Container und **löscht den öffentlichen DNS-Eintrag** `*.intern.firma.de` beim Anbieter, wenn er vom Tool angelegt wurde. Konfiguration und Zertifikate bleiben in `/opt/interne-https`. Mit `uninstall --purge` werden auch sie gelöscht.
@@ -204,11 +216,12 @@ Der Befehl entfernt die Container und **löscht den öffentlichen DNS-Eintrag** 
 - **Einrichtung bleibt bei `go build …` stehen:** Meist läuft der Build noch, dann einfach warten. Wenn es zu lange dauert, mit `top` nachsehen, ob ein Prozess `go` oder `compile` arbeitet. Mit `dmesg | grep -i "out of memory"` siehst du, ob der Speicher ausgegangen ist. In dem Fall dem Container 2 GB RAM geben und erneut anwenden.
 - **Proxmox** und andere Geräte mit selbstsigniertem Zertifikat: Haken bei *„Zertifikat des Geräts nicht prüfen“* setzen. Die Konsole (noVNC) funktioniert durch Caddy.
 - **Seite lädt nicht oder leitet falsch um:** Haken bei *„Host-Header des Geräts senden“* setzen. Manche Geräte erwarten ihren eigenen Namen bzw. ihre IP.
+- **Startpfad:** Liegt die Oberfläche eines Geräts in einem Unterordner, die Adresse mit Pfad eintragen, z. B. **Pi-hole** `http://192.168.0.10/admin/`. Dann leitet `https://pihole.intern.firma.de` direkt dorthin weiter. Ohne Pfad zeigt Pi-hole nur eine leere Seite, weil es `/` nur beim Namen `pi.hole` auf `/admin/` umleitet. Die Netzwerksuche erkennt das und trägt den Pfad selbst ein.
 - **Datenschutz:** Der Eintrag `*.intern.firma.de → 192.168.x.x` steht im öffentlichen DNS. Von außen erreicht darüber niemand etwas. Durch das Wildcard-Zertifikat erscheinen die einzelnen Namen auch nicht in öffentlichen Zertifikatslogs.
 - **Feste IP:** Ohne automatisches DNS-Update muss die IP des Servers fest sein. Reservier sie im Router für den Server.
 - **Kontrolle:**
   ```bash
-  sudo /opt/skripte/interne-https/interne-https.sh status
+  sudo interne-https status
   ```
   ```bash
   sudo docker logs interne-https-caddy

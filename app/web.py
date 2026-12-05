@@ -67,7 +67,7 @@ PROVIDERS = {
 
 RE_DOMAIN = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 RE_SUB = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-RE_URL = re.compile(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?(/\S*)?$")
+RE_URL = re.compile(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~%/\-]*)?$")
 RE_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 DEFAULT_CONFIG = {
@@ -303,7 +303,8 @@ def validate(data, saved):
         if not s["title"]:
             errors[f"svc_{i}_title"] = "Name fehlt."
         if not RE_URL.match(s["url"]):
-            errors[f"svc_{i}_url"] = "Adresse wie http://192.168.1.20 oder https://192.168.1.5:8006 angeben."
+            errors[f"svc_{i}_url"] = ("Adresse wie http://192.168.1.20 oder https://192.168.1.5:8006 angeben"
+                                      " (optional mit Startpfad wie /admin/, ohne ? und Leerzeichen).")
         s["subdomain"] = slugify(str(e.get("subdomain", "")).strip() or s["title"])
         if not RE_SUB.match(s["subdomain"]):
             errors[f"svc_{i}_subdomain"] = "Nur Kleinbuchstaben, Ziffern und Bindestrich."
@@ -323,11 +324,22 @@ def indent_block(text, tabs):
     return text.replace("\n", "\n" + "\t" * tabs)
 
 
+def split_url(url):
+    """http://ip:port/admin/ -> ("http://ip:port", "/admin/"). Caddy erlaubt hinter
+    reverse_proxy nur Schema, Host und Port – ein Pfad wird zum Startpfad."""
+    m = re.match(r"^(https?://[^/]+)(/.*)?$", url)
+    path = (m.group(2) or "") if m else ""
+    return (m.group(1) if m else url), ("" if path == "/" else path)
+
+
 def proxy_block(s, tabs=2):
     t = "\t" * tabs
+    base, path = split_url(s["url"])
+    # Startpfad: https://name.<domain>/ leitet z.B. auf /admin/ weiter (Pi-hole, manche NAS)
+    out = f"{t}redir / {path}\n" if path else ""
     if not (s.get("insecure") or s.get("rewrite_host")):
-        return f"{t}reverse_proxy {s['url']}\n"
-    out = f"{t}reverse_proxy {s['url']} {{\n"
+        return out + f"{t}reverse_proxy {base}\n"
+    out += f"{t}reverse_proxy {base} {{\n"
     if s.get("rewrite_host"):
         out += f"{t}\theader_up Host {{upstream_hostport}}\n"
     if s.get("insecure"):
@@ -685,6 +697,10 @@ SCAN_PORTS = {
 }
 
 
+# Typische Unterpfade, falls "/" keine Seite liefert
+START_PATHS = ("/admin/",)
+
+
 def _port_open(ip, port, timeout=0.4):
     try:
         with socket.create_connection((ip, port), timeout=timeout):
@@ -754,6 +770,12 @@ def scan_network(cidr):
             url = f"{scheme}://{ip}" + ("" if (scheme, port) in (("http", 80), ("https", 443)) else f":{port}")
             info = _page_info(url)
             if info:
+                if info["status"] >= 400 or not info["title"]:
+                    # z.B. Pi-hole: "/" liefert ohne passenden Namen nur 404, die Oberfläche liegt unter /admin/
+                    for path in START_PATHS:
+                        alt = _page_info(url + path)
+                        if alt and alt["status"] < 400 and alt["title"]:
+                            return {"ip": ip, "port": port, "url": url + path, "known": known, **alt}
                 return {"ip": ip, "port": port, "url": url, "known": known, **info}
         return None
 
@@ -776,6 +798,10 @@ def scan_network(cidr):
 
 
 # ======================================================= Dienste aus dem Docker-Stack
+# Höchstes bekanntes Format von dienste.json (Docker-Stack)
+STACK_FORMAT = 1
+
+
 def fetch_stack_services(address):
     """Liest http://<address>/dienste.json eines Docker-Stacks (Hilfeseiten-Port, Standard 8082)."""
     import urllib.request
@@ -791,11 +817,19 @@ def fetch_stack_services(address):
     except Exception as e:  # noqa: BLE001
         raise ValueError(f"Liste unter http://{address}/dienste.json nicht abrufbar ({e}). Läuft der Stack mit "
                          "Hilfeseite und ohne eigene Domain?") from None
+    if not isinstance(data, dict) or not isinstance(data.get("services"), list):
+        raise ValueError(f"http://{address}/dienste.json ist keine Dienste-Liste eines Docker-Stacks.")
+    # Schnittstelle siehe STACK-SCHNITTSTELLE.md: neuere Formate ergänzen nur Felder,
+    # unbekannte Felder werden ignoriert.
+    fmt = data.get("format", 1)
+    note = ""
+    if isinstance(fmt, int) and fmt > STACK_FORMAT:
+        note = "Der Stack ist neuer als dieses Tool – bitte Interne HTTPS aktualisieren: sudo interne-https update"
     out = []
-    for sv in data.get("services", [])[:100]:
+    for sv in data["services"][:100]:
         if isinstance(sv, dict) and sv.get("title") and RE_URL.match(str(sv.get("url", ""))):
             out.append({k: sv.get(k) for k in ("title", "url", "subdomain", "insecure", "rewrite_host", "description")})
-    return {"services": out, "proxy_domain": data.get("proxy_domain", ""), "host": data.get("host", "")}
+    return {"services": out, "proxy_domain": data.get("proxy_domain", ""), "host": data.get("host", ""), "note": note}
 
 
 # ================================================ Öffentlichen Eintrag löschen

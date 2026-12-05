@@ -8,6 +8,7 @@
 #   sudo ./interne-https.sh status         Zustand der Container
 #   sudo ./interne-https.sh uninstall      Container entfernen, öffentlichen DNS-Eintrag löschen
 #   sudo ./interne-https.sh uninstall --purge   … und alle Daten in /opt/interne-https
+#   sudo ./interne-https.sh update         auf die neueste Version aktualisieren
 #
 # Daten und Konfiguration: /opt/interne-https (config.json)
 # Installiert bei Bedarf Docker (offizielles Repository).
@@ -20,14 +21,26 @@ info() { echo -e "${BLUE}[INFO]${NC} $1"; }
 ok()   { echo -e "${GREEN}[✓]${NC} $1"; }
 fail() { echo -e "${RED}[✗]${NC} $1"; exit 1; }
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"   # auch über /usr/local/bin/interne-https
 
 case "${1:-}" in
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 [[ $EUID -eq 0 ]] || fail "Bitte mit sudo ausführen."
 grep -qiE 'debian|ubuntu' /etc/os-release || fail "Nur für Debian und Ubuntu."
+
+# Befehl "interne-https" anlegen (auch bei Installation per git clone)
+[[ -e /usr/local/bin/interne-https ]] || ln -s "$SCRIPT_DIR/interne-https.sh" /usr/local/bin/interne-https 2>/dev/null || true
+
+# --- Aktualisieren ---------------------------------------------------------------
+if [[ "${1:-}" == "update" ]]; then
+    [[ -d "$SCRIPT_DIR/.git" ]] || fail "$SCRIPT_DIR ist kein git-Repository – bitte neu installieren (siehe README)."
+    info "Neueste Version holen ..."
+    git -C "$SCRIPT_DIR" pull --ff-only
+    ok "Aktualisiert. Änderungen werden beim nächsten 'Speichern und anwenden' bzw. mit 'interne-https apply' wirksam."
+    exit 0
+fi
 
 # --- Grundpakete ---------------------------------------------------------------
 missing=()
