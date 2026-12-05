@@ -172,11 +172,15 @@ Beide Projekte lassen sich unabhängig aktualisieren. Sie hängen nur über die 
 
 ## Aktualisieren
 
+**In der Verwaltung:** Menüpunkt **🔄 Update**. Beim Öffnen prüft die Verwaltung im Hintergrund, ob es eine neue Version gibt. Dann erscheint im Menü „neu“ und auf der Übersicht ein Hinweis. Die Update-Seite listet die Änderungen. **„Jetzt aktualisieren“** holt sie, die Verwaltung startet neu und lädt die Seite selbst wieder. Angemeldet bleibst du dabei.
+
+**Im Terminal:**
+
 ```bash
 sudo interne-https update
 ```
 
-Holt die neueste Version. Einstellungen, Zertifikate und Container bleiben unverändert, Neuerungen werden beim nächsten *Speichern und anwenden* bzw. mit `sudo interne-https apply` wirksam.
+Beide Wege holen die neueste Version. Einstellungen, Zertifikate und Container bleiben unverändert, Neuerungen werden beim nächsten *Speichern und anwenden* bzw. mit `sudo interne-https apply` wirksam.
 
 **Umzug von der früheren Installation** unter `/opt/skripte/interne-https`: einfach die Installation oben ausführen. Die Einstellungen in `/opt/interne-https` werden übernommen, der Pi-hole-Abgleich wird umgestellt.
 
