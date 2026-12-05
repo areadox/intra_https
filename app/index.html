@@ -540,12 +540,16 @@ async function runUpdate() {
   // warten, bis der neue Prozess antwortet, dann neu laden
   const t0 = Date.now();
   await new Promise((res) => setTimeout(res, 2500));
-  while (Date.now() - t0 < 60000) {
+  while (Date.now() - t0 < 20000) {
     try { const x = await fetch("/api/info", {cache: "no-store"}); if (x.ok) { location.hash = "update"; location.reload(); return; } } catch (e) { /* startet noch */ }
     await new Promise((res) => setTimeout(res, 1000));
   }
   $("upd_status").textContent = "";
-  $("upd_err").textContent = "Die Verwaltung antwortet nicht. Im Terminal neu starten: sudo interne-https";
+  $("upd_err").innerHTML = "";
+  const again = el("button", {type: "button", class: "small", text: "Seite neu laden"});
+  again.addEventListener("click", () => { location.hash = "update"; location.reload(); });
+  $("upd_err").append("Die Seite konnte sich nicht selbst neu laden. Bitte neu laden und eine Zertifikatswarnung ggf. "
+    + "erneut bestätigen. Antwortet die Verwaltung gar nicht, im Terminal starten: sudo interne-https ", again);
 }
 
 function buildCreds() {

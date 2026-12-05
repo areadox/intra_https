@@ -1171,21 +1171,28 @@ def serve(port):
     State.token = os.environ.pop("INTERNE_HTTPS_TOKEN", "") or secrets.token_urlsafe(24)
     restarted = os.environ.pop("INTERNE_HTTPS_RESTARTED", "") == "1"
     ip, _ = default_route()
-    tmp = tempfile.mkdtemp(prefix="ih-")
-    try:
+    # Selbstsigniertes Zertifikat der Verwaltung. Nach einem Update übernimmt der neue Prozess
+    # dasselbe Zertifikat – sonst blockiert der Browser die Seite, bis die Warnung erneut bestätigt ist.
+    tmp = os.environ.pop("INTERNE_HTTPS_TLS", "")
+    cert, key = os.path.join(tmp, "c.pem"), os.path.join(tmp, "k.pem")
+    if not (tmp and os.path.isfile(cert) and os.path.isfile(key)):
+        tmp = tempfile.mkdtemp(prefix="ih-")
         cert, key = os.path.join(tmp, "c.pem"), os.path.join(tmp, "k.pem")
-        san = "subjectAltName=DNS:localhost,IP:127.0.0.1" + (f",IP:{ip}" if ip else "")
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj",
-                        "/CN=interne-https", "-addext", san, "-keyout", key, "-out", cert],
-                       check=True, capture_output=True)
+    try:
+        if not os.path.isfile(cert):
+            san = "subjectAltName=DNS:localhost,IP:127.0.0.1" + (f",IP:{ip}" if ip else "")
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj",
+                            "/CN=interne-https", "-addext", san, "-keyout", key, "-out", cert],
+                           check=True, capture_output=True)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(cert, key)
         server = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
         server.daemon_threads = True
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
-    finally:
+    except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
+        raise
 
     if restarted:
         print("Verwaltung nach dem Update neu gestartet – der Link von vorhin gilt weiter.", flush=True)
@@ -1211,8 +1218,9 @@ def serve(port):
         pass
     server.server_close()
     if State.restart:
-        env = {**os.environ, "INTERNE_HTTPS_TOKEN": State.token, "INTERNE_HTTPS_RESTARTED": "1"}
+        env = {**os.environ, "INTERNE_HTTPS_TOKEN": State.token, "INTERNE_HTTPS_RESTARTED": "1", "INTERNE_HTTPS_TLS": tmp}
         os.execve(sys.executable, [sys.executable, os.path.join(HERE, "web.py"), "serve", "--port", str(port)], env)
+    shutil.rmtree(tmp, ignore_errors=True)
     print("Verwaltung beendet.", flush=True)
     return 0
 
