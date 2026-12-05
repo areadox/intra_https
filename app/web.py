@@ -704,12 +704,80 @@ SCAN_PORTS = {
 START_PATHS = ("/admin/",)
 
 
-def _port_open(ip, port, timeout=0.4):
+# Zusätzliche Ports nur zum Erkennen, ob ein Gerät da ist (SSH, Windows/NAS, Drucker, DNS, Apple)
+ALIVE_PORTS = (22, 53, 139, 445, 515, 631, 9100, 62078, 7000)
+
+
+def _port_open(ip, port, timeout=0.4, alive=None):
+    """True, wenn der Port offen ist. Lehnt das Gerät ab, ist es trotzdem da -> in `alive` vermerken."""
     try:
         with socket.create_connection((ip, port), timeout=timeout):
+            if alive is not None:
+                alive.add(ip)
             return True
+    except ConnectionRefusedError:
+        if alive is not None:
+            alive.add(ip)
+        return False
     except OSError:
         return False
+
+
+def _neighbours():
+    """IP -> MAC aus der Nachbartabelle des Kernels (Geräte, die während der Suche geantwortet haben)."""
+    out = {}
+    try:
+        lines = subprocess.run(["ip", "-4", "neigh", "show"], capture_output=True, text=True, timeout=5).stdout.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        return out
+    for line in lines:
+        parts = line.split()
+        if "lladdr" in parts and parts[-1] not in ("FAILED", "INCOMPLETE"):
+            out[parts[0]] = parts[parts.index("lladdr") + 1].lower()
+    return out
+
+
+def _mac_random(mac):
+    """Zufällige („private“) MAC, wie sie Handys und Laptops im WLAN verwenden."""
+    try:
+        return bool(int(mac.split(":")[0], 16) & 0x02)
+    except (ValueError, IndexError):
+        return False
+
+
+DEVICES_FILE = os.path.join(DATA_DIR, "devices.json")
+
+
+def load_devices():
+    try:
+        with open(DEVICES_FILE) as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            return {"scanned_at": d.get("scanned_at", ""), "cidr": d.get("cidr", ""),
+                    "devices": d.get("devices") or [], "labels": d.get("labels") or {}}
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+    return {"scanned_at": "", "cidr": "", "devices": [], "labels": {}}
+
+
+def save_devices(d):
+    os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
+    tmp = DEVICES_FILE + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(d, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, DEVICES_FILE)
+
+
+def set_device_label(ip, label):
+    ipaddress.ip_address(ip)            # ValueError bei Unsinn
+    label = re.sub(r"\s+", " ", str(label)).strip()[:60]
+    d = load_devices()
+    if label:
+        d["labels"][ip] = label
+    else:
+        d["labels"].pop(ip, None)
+    save_devices(d)
+    return d
 
 
 def _page_info(url):
@@ -762,9 +830,12 @@ def scan_network(cidr):
     if net.version != 4 or net.num_addresses > 1024 or not net.is_private:
         raise ValueError("Bitte ein privates IPv4-Netz mit höchstens 1024 Adressen, z.B. 192.168.0.0/24.")
     hosts = [str(h) for h in net.hosts()]
+    alive = set()
     with ThreadPoolExecutor(max_workers=256) as ex:
         checks = [(ip, port) for ip in hosts for port in SCAN_PORTS]
-        open_ = [c for c, ok in zip(checks, ex.map(lambda c: _port_open(*c), checks)) if ok]
+        open_ = [c for c, ok in zip(checks, ex.map(lambda c: _port_open(*c, alive=alive), checks)) if ok]
+        # nur zum Erkennen weiterer Geräte (Ergebnis "offen" wird hier nicht gebraucht)
+        list(ex.map(lambda c: _port_open(*c, alive=alive), [(ip, p) for ip in hosts if ip not in alive for p in ALIVE_PORTS]))
 
     def probe(c):
         ip, port = c
@@ -787,16 +858,31 @@ def scan_network(cidr):
             return socket.gethostbyaddr(ip)[0]
         except OSError:
             return ""
+    macs = {ip: mac for ip, mac in _neighbours().items() if ipaddress.ip_address(ip) in net}
+    own, gateway = default_route()[0], default_gateway()
+    present = sorted(alive | set(macs) | ({own} if own and ipaddress.ip_address(own) in net else set()),
+                     key=lambda ip: tuple(int(x) for x in ip.split(".")))
     with ThreadPoolExecutor(max_workers=64) as ex:
         found = [f for f in ex.map(probe, open_) if f]
-        names = dict(zip({f["ip"] for f in found}, ex.map(name_of, {f["ip"] for f in found})))
-    own = default_route()[0]
+        names = dict(zip(present, ex.map(name_of, present)))
     for f in found:
         f["hostname"] = names.get(f["ip"], "")
         f["self"] = f["ip"] == own
         short = f["hostname"].split(".")[0] if f["hostname"] else ""
         f["suggest"] = f["known"] or (f["title"] if 0 < len(f["title"]) <= 30 else "") or short or f"Gerät {f['ip']}"
     found.sort(key=lambda f: (tuple(int(x) for x in f["ip"].split(".")), f["port"]))
+
+    # Geräteliste speichern (für die Tabelle „Geräte“); eigene Bezeichnungen bleiben erhalten
+    devices = []
+    for ip in present:
+        mac = macs.get(ip, "")
+        devices.append({"ip": ip, "hostname": names.get(ip, ""), "mac": mac, "mac_random": _mac_random(mac),
+                        "self": ip == own, "gateway": ip == gateway,
+                        "web": [{"url": f["url"], "title": f["title"], "known": f["known"], "suggest": f["suggest"]}
+                                for f in found if f["ip"] == ip]})
+    d = load_devices()
+    d.update({"scanned_at": time.strftime("%Y-%m-%d %H:%M"), "cidr": str(net), "devices": devices})
+    save_devices(d)
     return found
 
 
@@ -1021,6 +1107,7 @@ def public_settings():
         "root_cert": os.path.exists(root_cert_path()),
         "status": State.status,
         "version": version_info(),
+        "devices": load_devices(),
     }
 
 
@@ -1129,9 +1216,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 cidr = str(data.get("cidr", "")).strip()
                 started = time.time()
                 found = scan_network(cidr)
-                return self.send(200, {"ok": True, "found": found, "seconds": round(time.time() - started)})
+                return self.send(200, {"ok": True, "found": found, "seconds": round(time.time() - started),
+                                       "devices": load_devices()})
             except ValueError as e:
                 return self.send(200, {"ok": False, "error": str(e)})
+        if path == "/api/device-label":
+            try:
+                return self.send(200, {"ok": True, "devices": set_device_label(str(data.get("ip", "")), data.get("label", ""))})
+            except ValueError:
+                return self.send(200, {"ok": False, "error": "Ungültige IP-Adresse."})
         if path == "/api/import-stack":
             try:
                 return self.send(200, {"ok": True, **fetch_stack_services(str(data.get("address", "")))})

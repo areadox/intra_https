@@ -34,7 +34,7 @@
   nav.side .badge { margin-left:auto; font-size:.75rem; min-width:20px; text-align:center; padding:0 6px; border-radius:999px; background:var(--code); color:var(--muted); }
   nav.side .badge.err { background:var(--err); color:#fff; }
   nav.side .badge.new { background:var(--ok); color:#fff; }
-  main { padding:24px 28px 110px; max-width:900px; width:100%; }
+  main { padding:24px 28px 110px; max-width:900px; width:100%; min-width:0; }
   @media (max-width: 760px) {
     .layout { grid-template-columns:1fr; }
     nav.side { display:flex; overflow-x:auto; gap:4px; padding:8px; border-right:0; border-bottom:1px solid var(--line); position:sticky; top:53px; z-index:15; }
@@ -112,6 +112,11 @@
   .svc .line .grow { flex:1; min-width:0; }
   .svc .detail { padding:4px 14px 14px; border-top:1px solid var(--line); }
   .svc .checks { display:flex; flex-wrap:wrap; gap:0 18px; }
+  .dev-label { min-width:150px; padding:6px 9px; }
+  .tag-s { display:inline-block; font-size:.75rem; padding:0 7px; border-radius:999px; background:var(--code); color:var(--muted); margin:2px 4px 0 0; white-space:nowrap; }
+  .tag-s.ok { background:var(--accent-soft); color:var(--accent); }
+  .mono { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.82rem; }
+  .table-wrap { overflow-x:auto; }
   .empty { text-align:center; padding:30px 10px; color:var(--muted); border:1px dashed var(--line); border-radius:10px; }
 
   /* ---------- Untere Leiste ---------- */
@@ -147,6 +152,7 @@
   <nav class="side" id="nav">
     <a href="#uebersicht" data-page="uebersicht"><span class="ico">🏠</span>Übersicht</a>
     <a href="#dienste" data-page="dienste"><span class="ico">🧩</span>Dienste<span class="badge" id="badge_dienste">0</span></a>
+    <a href="#geraete" data-page="geraete"><span class="ico">📋</span>Geräte<span class="badge" id="badge_geraete">0</span></a>
     <a href="#domain" data-page="domain"><span class="ico">🌐</span>Domain &amp; Zertifikat<span class="badge hidden" id="badge_domain"></span></a>
     <a href="#dns" data-page="dns"><span class="ico">🧭</span>Namensauflösung<span class="badge hidden" id="badge_dns"></span></a>
     <a href="#start" data-page="start"><span class="ico">⭐</span>Startseite<span class="badge hidden" id="badge_start"></span></a>
@@ -198,6 +204,27 @@
       <div id="services"></div>
       <div class="empty hidden" id="svc_empty">Noch keine Dienste. Über <b>„+ Hinzufügen“</b> anlegen – am einfachsten mit
         <a href="#" data-add="scan">Netzwerk durchsuchen</a>.</div>
+    </section>
+
+    <!-- ===================== GERÄTE ===================== -->
+    <section data-page="geraete" class="hidden">
+      <h1>Geräte</h1>
+      <p class="lead">Alle Geräte im Netz mit IP, Namen und MAC-Adresse – zum leichteren Erkennen. Eigene Bezeichnungen
+        werden gespeichert und auch bei den Diensten angezeigt.</p>
+      <div class="toolbar">
+        <input type="text" id="dev_cidr" style="max-width:200px" placeholder="z.B. 192.168.0.0/24">
+        <button type="button" id="dev_scan">Netz einlesen</button>
+        <input type="text" id="dev_filter" placeholder="Suchen …" style="max-width:220px">
+        <span class="spacer"></span>
+        <span class="muted" id="dev_status"></span>
+      </div>
+      <div class="error" id="dev_err"></div>
+      <div class="card table-wrap" style="padding:8px 14px">
+        <table class="list" id="dev_table"></table>
+      </div>
+      <p class="hint">Gefunden werden Geräte, die beim Einlesen eingeschaltet sind und antworten. Handys und Laptops
+        nutzen im WLAN oft eine <i>zufällige MAC</i>, die sich ändern kann – dort hilft die eigene Bezeichnung.
+        Namen liefert der Router (z.B. Fritzbox: <i>Heimnetz → Netzwerk</i>).</p>
     </section>
 
     <!-- ===================== DOMAIN ===================== -->
@@ -388,7 +415,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 let INFO = null, logNext = 0, RUN_START = 0, LAST_LINE = 0, DIRTY = false;
-const PAGES = ["uebersicht", "dienste", "domain", "dns", "start", "update"];
+const PAGES = ["uebersicht", "dienste", "geraete", "domain", "dns", "start", "update"];
 // Fehler-Schlüssel -> Seite
 const ERR_PAGE = {domain: "domain", zone: "domain", acme_email: "domain", provider: "domain", dns_mode: "dns",
                   local_ip: "dns", upstream_dns: "dns", pihole_url: "dns", pihole_password: "dns"};
@@ -419,6 +446,7 @@ function go(page) {
   document.querySelectorAll("nav.side a").forEach((a) => a.classList.toggle("active", a.dataset.page === page));
   if (page === "uebersicht") renderOverview();
   if (page === "update") renderVersion();
+  if (page === "geraete") renderDevices();
   if (location.hash !== "#" + page) history.replaceState(null, "", "#" + page);
   window.scrollTo(0, 0);
 }
@@ -465,13 +493,19 @@ function build() {
   for (const id of ["domain", "zone", "local_ip", "start_page"]) $(id).addEventListener("input", update);
   $("add_btn").addEventListener("click", () => $("add_menu").classList.toggle("hidden"));
   $("svc_filter").addEventListener("input", filterServices);
-  $("form").addEventListener("input", (ev) => { if (ev.target.id !== "svc_filter") markDirty(); });
-  $("form").addEventListener("change", (ev) => { if (ev.target.id !== "svc_filter") markDirty(); });
+  const noDirty = (t) => t.id === "svc_filter" || !!t.closest("section[data-page=geraete]");
+  $("form").addEventListener("input", (ev) => { if (!noDirty(ev.target)) markDirty(); });
+  $("form").addEventListener("change", (ev) => { if (!noDirty(ev.target)) markDirty(); });
   $("apply_btn").addEventListener("click", submit);
   $("scan_go").addEventListener("click", scanNetwork);
   $("stack_load").addEventListener("click", importStack);
   $("quit_btn").addEventListener("click", quitApp);
   $("upd_check").addEventListener("click", () => checkUpdate(true));
+  $("dev_scan").addEventListener("click", scanDevices);
+  $("dev_filter").addEventListener("input", renderDevices);
+  DEVICES = INFO.devices || DEVICES;
+  $("dev_cidr").value = DEVICES.cidr || INFO.subnet || "";
+  $("badge_geraete").textContent = DEVICES.devices.length;
   $("upd_go").addEventListener("click", runUpdate);
   // Fehlermeldung eines Feldes ausblenden, sobald es geändert wird
   document.addEventListener("input", (ev) => {
@@ -491,6 +525,92 @@ function build() {
     show("upd_done", true);
   }
   checkUpdate(false);   // still im Hintergrund prüfen
+}
+
+/* ---------- Geräte ---------- */
+let DEVICES = {scanned_at: "", cidr: "", devices: [], labels: {}};
+const ipKey = (ip) => ip.split(".").map((x) => x.padStart(3, "0")).join(".");
+function hostOf(u) { const m = /^https?:\/\/([^/:]+)/.exec((u || "").trim()); return m ? m[1] : ""; }
+function deviceName(u) {
+  const ip = hostOf(u); if (!ip) return "";
+  if (DEVICES.labels[ip]) return DEVICES.labels[ip];
+  const d = DEVICES.devices.find((x) => x.ip === ip);
+  return d && d.hostname ? d.hostname.replace(/\.$/, "") : "";
+}
+function setDevices(d) {
+  DEVICES = d;
+  $("badge_geraete").textContent = d.devices.length;
+  document.querySelectorAll("#services .svc").forEach((b) => b._upd());
+  if (!$("dev_table").closest("section").classList.contains("hidden")) renderDevices();
+}
+function servicesFor(ip) {
+  return Array.from(document.querySelectorAll("#services .svc")).filter((b) => hostOf(b.querySelector("[data-f=url]").value) === ip)
+    .map((b) => b.querySelector("[data-f=subdomain]").value.trim() || slugify(b.querySelector("[data-f=title]").value));
+}
+function renderDevices() {
+  const t = $("dev_table"); t.innerHTML = "";
+  $("dev_status").textContent = DEVICES.scanned_at ? "Zuletzt eingelesen: " + DEVICES.scanned_at + " (" + DEVICES.devices.length + " Geräte)" : "";
+  // auch Geräte mit Bezeichnung, die beim letzten Einlesen nicht da waren
+  const rows = DEVICES.devices.map((d) => Object.assign({seen: true}, d));
+  for (const ip of Object.keys(DEVICES.labels)) if (!rows.some((r) => r.ip === ip)) rows.push({ip, hostname: "", mac: "", web: [], seen: false});
+  rows.sort((a, b) => ipKey(a.ip) < ipKey(b.ip) ? -1 : 1);
+  if (!rows.length) {
+    t.appendChild(el("tr", {}, [el("td", {class: "muted", text: "Noch nicht eingelesen – oben auf „Netz einlesen“ klicken (ca. 15–40 Sekunden)."})]));
+    return;
+  }
+  t.appendChild(el("tr", {}, ["Bezeichnung", "IP", "Name im Netz", "MAC-Adresse", "Weboberfläche / Dienst"].map((h) => el("th", {text: h}))));
+  const q = $("dev_filter").value.trim().toLowerCase();
+  const have = existingUrls();
+  for (const d of rows) {
+    const label = DEVICES.labels[d.ip] || "";
+    const host = (d.hostname || "").replace(/\.$/, "");
+    const hay = [label, d.ip, host, d.mac, ...d.web.map((w) => w.title + " " + w.known)].join(" ").toLowerCase();
+    if (q && !hay.includes(q)) continue;
+    const inp = el("input", {type: "text", class: "dev-label", value: label, placeholder: host.split(".")[0] || "Bezeichnung …", "aria-label": "Bezeichnung für " + d.ip});
+    const saved = el("span", {class: "done"});
+    inp.addEventListener("change", async () => {
+      const r = await api("/api/device-label", {ip: d.ip, label: inp.value});
+      if (r.ok) { DEVICES.labels = r.devices.labels; saved.textContent = " ✓"; setTimeout(() => { saved.textContent = ""; }, 1500);
+                  document.querySelectorAll("#services .svc").forEach((b) => b._upd()); }
+      else $("dev_err").textContent = r.error;
+    });
+    const tags = [];
+    if (d.self) tags.push(el("span", {class: "tag-s ok", text: "dieser Server"}));
+    if (d.gateway) tags.push(el("span", {class: "tag-s ok", text: "Router"}));
+    if (!d.seen) tags.push(el("span", {class: "tag-s", text: "nicht gefunden"}));
+    const web = el("td", {});
+    for (const w of d.web) {
+      const line = el("div", {}, [el("a", {href: w.url, target: "_blank", rel: "noopener", text: w.title || w.known || w.url})]);
+      if (!have.has(w.url)) {
+        const add = el("button", {type: "button", class: "ghost small", text: "+ Dienst"});
+        add.addEventListener("click", () => {
+          removeEmptyRows();
+          addService({title: label || w.suggest, url: w.url, insecure: w.url.startsWith("https://")}, false);
+          markDirty(); add.replaceWith(el("span", {class: "done", text: " ✓ hinzugefügt"}));
+        });
+        line.append(" ", add);
+      }
+      web.appendChild(line);
+    }
+    for (const sub of servicesFor(d.ip)) web.appendChild(el("span", {class: "tag-s ok", text: sub + "." + (domainVal() || "…")}));
+    if (!web.childNodes.length) web.appendChild(el("span", {class: "muted", text: "–"}));
+    t.appendChild(el("tr", {}, [
+      el("td", {}, [inp, saved, el("div", {}, tags)]),
+      el("td", {class: "mono", text: d.ip}),
+      el("td", {class: "url", text: host || "–"}),
+      el("td", {class: "mono"}, [d.mac || "–", d.mac_random ? el("div", {class: "muted", text: "zufällige MAC"}) : ""].filter((x) => x)),
+      web]));
+  }
+}
+async function scanDevices() {
+  $("dev_err").textContent = ""; $("dev_scan").disabled = true;
+  const t0 = Date.now();
+  const tick = setInterval(() => { $("dev_status").textContent = "Lese Netz ein … " + Math.round((Date.now() - t0) / 1000) + " s"; }, 500);
+  let r;
+  try { r = await api("/api/scan", {cidr: $("dev_cidr").value}); } catch (e) { r = {ok: false, error: "Keine Antwort."}; }
+  finally { clearInterval(tick); $("dev_scan").disabled = false; }
+  if (!r.ok) { $("dev_err").textContent = r.error; renderDevices(); return; }
+  setDevices(r.devices); renderDevices();
 }
 
 /* ---------- Update ---------- */
@@ -641,7 +761,8 @@ function addService(s = {}, open = true) {
   const upd = () => {
     name.textContent = title.value.trim() || "Neuer Dienst";
     pub.textContent = "https://" + (sub.value.trim() || slugify(title.value) || "…") + "." + (domainVal() || "…");
-    tgt.textContent = url.value.trim() ? "→ " + url.value.trim() : "";
+    const dn = deviceName(url.value);
+    tgt.textContent = url.value.trim() ? "→ " + url.value.trim() + (dn ? "  ·  " + dn : "") : "";
   };
   box._upd = upd; box._open = () => setOpen(true);
   $("services").appendChild(box);
@@ -683,9 +804,10 @@ async function scanNetwork() {
   finally { clearInterval(tick); $("scan_go").disabled = false; }
   if (!r.ok) { $("scan_status").textContent = ""; $("scan_err").textContent = r.error; return; }
   $("scan_status").textContent = r.found.length + " Weboberfläche(n) gefunden (" + r.seconds + " s).";
+  if (r.devices) setDevices(r.devices);
   const have = existingUrls();
   for (const f of r.found) {
-    const label = f.hostname ? f.hostname.replace(/\.$/, "") : f.ip;
+    const label = (DEVICES.labels[f.ip] ? DEVICES.labels[f.ip] + " · " : "") + (f.hostname ? f.hostname.replace(/\.$/, "") : f.ip);
     const info = [f.title, f.known && !f.title.includes(f.known) ? f.known : "", f.self ? "dieser Server" : "",
                   f.status >= 300 && f.status < 400 && f.location ? "→ " + f.location : ""].filter((x) => x).join(" · ");
     const cell = el("td", {style: "text-align:right"});
