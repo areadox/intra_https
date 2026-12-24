@@ -33,6 +33,14 @@ type provider interface {
 	libdns.RecordDeleter
 }
 
+// tr wählt den Text in der Sprache der Verwaltung (INTERNE_HTTPS_LANG=de|en, Standard Deutsch).
+func tr(de, en string) string {
+	if os.Getenv("INTERNE_HTTPS_LANG") == "en" {
+		return en
+	}
+	return de
+}
+
 func newProvider(name string) (provider, error) {
 	env := os.Getenv
 	switch name {
@@ -48,12 +56,12 @@ func newProvider(name string) (provider, error) {
 	case "desec":
 		return &desec.Provider{Token: env("DESEC_TOKEN")}, nil
 	}
-	return nil, fmt.Errorf("unbekannter DNS-Anbieter %q", name)
+	return nil, fmt.Errorf(tr("unbekannter DNS-Anbieter %q", "unknown DNS provider %q"), name)
 }
 
 func main() {
 	if len(os.Args) != 4 || (os.Args[1] != "show" && os.Args[1] != "delete") {
-		fmt.Fprintln(os.Stderr, "Verwendung: dnsctl show|delete <zone> <name>   (Anbieter in DNS_PROVIDER)")
+		fmt.Fprintln(os.Stderr, tr("Verwendung: dnsctl show|delete <zone> <name>   (Anbieter in DNS_PROVIDER)", "Usage: dnsctl show|delete <zone> <name>   (provider in DNS_PROVIDER)"))
 		os.Exit(2)
 	}
 	cmd, zone, name := os.Args[1], strings.TrimSuffix(os.Args[2], ".")+".", os.Args[3]
@@ -67,7 +75,7 @@ func main() {
 
 	records, err := p.GetRecords(ctx, zone)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "FEHLER beim Lesen der Zone:", err)
+		fmt.Fprintln(os.Stderr, tr("FEHLER beim Lesen der Zone:", "ERROR reading the zone:"), err)
 		os.Exit(1)
 	}
 	var match []libdns.Record
@@ -79,7 +87,7 @@ func main() {
 		}
 	}
 	if len(match) == 0 {
-		fmt.Printf("Kein A-Eintrag %s.%s vorhanden.\n", name, strings.TrimSuffix(zone, "."))
+		fmt.Printf(tr("Kein A-Eintrag %s.%s vorhanden.\n", "No A record %s.%s present.\n"), name, strings.TrimSuffix(zone, "."))
 		return
 	}
 	if cmd == "show" {
@@ -87,8 +95,8 @@ func main() {
 	}
 	deleted, err := p.DeleteRecords(ctx, zone, match)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "FEHLER beim Löschen:", err)
+		fmt.Fprintln(os.Stderr, tr("FEHLER beim Löschen:", "ERROR deleting:"), err)
 		os.Exit(1)
 	}
-	fmt.Printf("%d Eintrag/Einträge gelöscht.\n", len(deleted))
+	fmt.Printf(tr("%d Eintrag/Einträge gelöscht.\n", "%d record(s) deleted.\n"), len(deleted))
 }

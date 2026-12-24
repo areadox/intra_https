@@ -1,8 +1,8 @@
-# Interne HTTPS
+# Internal HTTPS (Interne HTTPS)
 
 [🇩🇪 Deutsch](README.md) · 🇬🇧 English
 
-Makes devices and programs on the company network available at **`https://name.intern.firma.de`** (“Interne HTTPS” means “internal HTTPS”), for example:
+Makes devices and programs on the company network available at **`https://name.intern.firma.de`**, for example:
 - NAS, printers, routers
 - **Proxmox**
 - other servers
@@ -72,20 +72,29 @@ sudo /opt/intra_https/interne-https.sh
 
 1. **Hetzner Console:** create a project → *DNS* → create the zone `auto-wilde.eu`. If the domain is with another provider, enter Hetzner's name servers there. Copy the existing records (website, MX) to the Hetzner zone first.
 2. In the same project under *Security → API tokens*, create a token with **read & write**.
-3. In the administration (menu on the left: *Übersicht · Dienste · Domain & Zertifikat · Namensauflösung · Startseite* – overview, services, domain & certificate, name resolution, start page; the *Übersicht* shows with a checklist what is still missing):
-   - **Domain & Zertifikat:** domain `intern.auto-wilde.eu`, provider Hetzner, plus the token
-   - **Namensauflösung:** choose “Öffentlicher DNS-Eintrag, automatisch” (public DNS record, automatic), “Pi-hole im Netz” (Pi-hole on the network) or “Eigener DNS-Server hier” (own DNS server here) (see below)
-4. Under **Dienste**, add entries via **“+ Hinzufügen”** (add), e.g. Proxmox with the address `https://192.168.1.5:8006` and the box “Zertifikat des Geräts nicht prüfen” (do not check the device's certificate) ticked. This becomes `https://proxmox.intern.auto-wilde.eu`.
-   It is easier with **“+ Hinzufügen → Netzwerk durchsuchen”** (search network): the tool looks for devices with a web interface on your own network and shows them as a list with device name, address and page title. Among others it searches for Proxmox, Jellyfin, Synology, Home Assistant, Plex, Portainer and on ports 80, 443 and 8080. A click on **“Hinzufügen”** creates the complete entry, for self-signed devices (HTTPS) with the right box already ticked. Devices that are already entered are marked. For a normal home network (`/24`) the search takes about 10–30 seconds.
-   **Identifying devices:** the menu item **📋 Geräte** (devices) scans the network and shows all devices as a table: IP, name from the router, MAC address, web interfaces found and the services that already point to it. You can give each device its own **label**, e.g. “NAS basement”. It is saved and also shown next to the address in the list of services. With “+ Dienst” (+ service) a web interface that was found is created directly as a service.
-5. At the bottom right, **“Speichern und anwenden”** (save and apply). If something is still missing, the administration jumps to the page concerned and a red counter appears in the menu. The first time, Caddy is built with the DNS plugin; this takes 3–10 minutes, longer with one CPU core. The last step `go build …` shows no output for minutes, which is normal. The certificate then arrives in the background; with netcup this can take up to 15 minutes.
+3. In the administration (menu on the left: *Overview · Services · Domain & certificate · Name resolution · Start page*; the *Overview* shows with a checklist what is still missing):
+   - **Domain & certificate:** domain `intern.auto-wilde.eu`, provider Hetzner, plus the token
+   - **Name resolution:** choose “Public DNS record, automatic”, “Pi-hole in the network” or “Own DNS server here” (see below)
+4. Under **Services**, add entries via **“+ Add”**, e.g. Proxmox with the address `https://192.168.1.5:8006` and the box “Do not check the device's certificate” ticked. This becomes `https://proxmox.intern.auto-wilde.eu`.
+   It is easier with **“+ Add → Search the network”**: the tool looks for devices with a web interface on your own network and shows them as a list with device name, address and page title. Among others it searches for Proxmox, Jellyfin, Synology, Home Assistant, Plex, Portainer and on ports 80, 443 and 8080. A click on **“Add”** creates the complete entry, for self-signed devices (HTTPS) with the right box already ticked. Devices that are already entered are marked. For a normal home network (`/24`) the search takes about 10–30 seconds.
+   **Identifying devices:** the menu item **📋 Devices** scans the network and shows all devices as a table: IP, name from the router, MAC address, web interfaces found and the services that already point to it. You can give each device its own **label**, e.g. “NAS basement”. It is saved and also shown next to the address in the list of services. With “+ Service” a web interface that was found is created directly as a service.
+5. At the bottom right, **“Save and apply”**. If something is still missing, the administration jumps to the page concerned and a red counter appears in the menu. The first time, Caddy is built with the DNS plugin; this takes 3–10 minutes, longer with one CPU core. The last step `go build …` shows no output for minutes, which is normal. The certificate then arrives in the background; with netcup this can take up to 15 minutes.
 6. **Fritzbox and other routers with DNS rebind protection:** under *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz* (home network → network → network settings → DNS rebind protection) enter `intern.auto-wilde.eu` as an exception. Otherwise the names do not resolve on the network.
+
+## Language
+
+The administration, the start page and the messages in the terminal are available in German and English.
+
+- The first time, the language of the browser is used. You can switch at the top right of the page (**Deutsch · English**).
+- In the terminal: `sudo interne-https --lang en` or `--lang de` (as the first option). Without it, the language of the setup applies, or the language of the system.
+- The choice is stored in `config.json` as `"language": "en"` or `"de"`. An existing setup without this entry stays German.
+- The start page changes with the next *Save and apply*.
 
 ## Internal DNS only (no public record)
 
 If `*.intern.firma.de` should not appear in public DNS:
 
-1. Choose **“Nur internes DNS”** (internal DNS only) in the administration. The server's IP and the router IP for forwarding are pre-filled.
+1. Choose **“Own DNS server here”** in the administration. The server's IP and the router IP for forwarding are pre-filled.
 2. **Reserve the server's IP permanently in the router.** The devices contact the DNS server via this IP.
 3. **Configure the router so that the devices are given this server as DNS.** Fritzbox:
    - set *Heimnetz → Netzwerk → Netzwerkeinstellungen → IPv4-Einstellungen → “Lokaler DNS-Server”* (local DNS server) to the server's IP
@@ -110,8 +119,8 @@ If there is already a **Pi-hole** on the network, it can answer the internal nam
 ### Automatically (Pi-hole version 6 or later, recommended)
 
 1. In Pi-hole under *Settings → Web interface / API → “Configure app password”* generate an **app password**.
-2. In the Interne HTTPS administration choose **“Pi-hole im Netz”** and enter the address of the Pi-hole (e.g. `http://192.168.0.10`) and the app password.
-3. **Speichern und anwenden** (save and apply).
+2. In the Internal HTTPS administration choose **“Pi-hole in the network”** and enter the address of the Pi-hole (e.g. `http://192.168.0.10`) and the app password.
+3. **Save and apply**.
 
 The tool enters the names of all services itself as **“local DNS records”** in Pi-hole, e.g. `start.…`, `jellyfin.…`, `proxmox.…`. You can find them in Pi-hole under *Settings → Local DNS Records*.
 - **New services:** if services are added in the administration, the tool adds them when you apply.
@@ -119,7 +128,7 @@ The tool enters the names of all services itself as **“local DNS records”** 
 - **Removal:** when switching to another option or uninstalling, the tool removes its entries again. Your own entries in Pi-hole are not touched.
 - **Router:** the **Pi-hole** must be entered as the DNS server, see step 2 below.
 
-> Pi-hole does not allow wildcard entries (`*.<domain>`) through its interface. That is why each service is listed individually. If you want a wildcard, enter the line by hand as described below. In that case it is best to choose “Nur internes DNS” for Interne HTTPS so that the two do not get in each other's way.
+> Pi-hole does not allow wildcard entries (`*.<domain>`) through its interface. That is why each service is listed individually. If you want a wildcard, enter the line by hand as described below. In that case it is best to choose “Own DNS server here” for Internal HTTPS so that the two do not get in each other's way.
 
 ### By hand (also Pi-hole v5)
 
@@ -151,25 +160,25 @@ nslookup jellyfin.intranet.areadox.de
 The IP of the Pi-hole must appear at the top, and `192.168.0.47` as the answer.
 
 **Good to know:**
-- **Which option in the administration?** “Nur internes DNS” suits Pi-hole, as no public record is created. The built-in DNS server is then no longer needed, but does no harm if it keeps running.
+- **Which option in the administration?** “Own DNS server here” suits Pi-hole, as no public record is created. The built-in DNS server is then no longer needed, but does no harm if it keeps running.
 - **In case of failure:** if this server is ever off, the rest of the internet keeps working on the network via Pi-hole. Only the internal addresses are then unavailable.
 - **Static IP:** the IP of this server is fixed in the Pi-hole line. It must therefore be permanently reserved in the router. If it changes, adjust the line in Pi-hole.
 
 ## Connecting to the Docker stack
 
-If the **Docker stack** from [areadox/Skripte](https://github.com/areadox/Skripte) runs on another server, e.g. its own Proxmox container, Interne HTTPS can provide its services via HTTPS. The stack then needs no domain and no certificate of its own.
+If the **Docker stack** from [areadox/Skripte](https://github.com/areadox/Skripte) runs on another server, e.g. its own Proxmox container, Internal HTTPS can provide its services via HTTPS. The stack then needs no domain and no certificate of its own.
 
 1. **In the Docker stack** (`sudo ./Docker_stack.sh --web`):
    - enter nothing for the domain
-   - tick **“HTTPS stellt ein anderer Server bereit”** (HTTPS is provided by another server) instead
-   - enter the domain of Interne HTTPS (e.g. `intranet.areadox.de`), optionally the IP of the Interne HTTPS server
+   - tick **“Another server provides HTTPS”** instead
+   - enter the domain of Internal HTTPS (e.g. `intranet.areadox.de`), optionally the IP of the Internal HTTPS server
    - leave the help page switched on
 
-   This way Paperless and Vaultwarden know their HTTPS addresses, and the help page, Heimdall tiles and credentials sheet show the right links. AdGuard or Pi-hole in the stack resolve the domain to the Interne HTTPS server.
-2. **In Interne HTTPS:** under *Dienste* click **“+ Hinzufügen → Aus Docker-Stack übernehmen”** (import from Docker stack) and enter the IP of the stack server, e.g. `192.168.0.30`. All services are imported with suitable settings, including the options for certificate and host header. If the stack includes Heimdall, Heimdall becomes the start page at `start.<domain>`.
-3. **Speichern und anwenden** (save and apply).
+   This way Paperless and Vaultwarden know their HTTPS addresses, and the help page, Heimdall tiles and credentials sheet show the right links. AdGuard or Pi-hole in the stack resolve the domain to the Internal HTTPS server.
+2. **In Internal HTTPS:** under *Services* click **“+ Add → Import from Docker stack”** and enter the IP of the stack server, e.g. `192.168.0.30`. All services are imported with suitable settings, including the options for certificate and host header. If the stack includes Heimdall, Heimdall becomes the start page at `start.<domain>`.
+3. **Save and apply**.
 
-If services are added to the stack later, click “übernehmen” (import) again in Interne HTTPS. Services that already exist are skipped, and missing start paths (e.g. `/admin/` for Pi-hole) are added.
+If services are added to the stack later, click “Import” again in Internal HTTPS. Services that already exist are skipped, and missing start paths (e.g. `/admin/` for Pi-hole) are added.
 
 Both projects can be updated independently. They are only connected through the service list `dienste.json`, whose format is defined in [STACK-SCHNITTSTELLE.en.md](STACK-SCHNITTSTELLE.en.md).
 
@@ -177,7 +186,7 @@ Both projects can be updated independently. They are only connected through the 
 
 ## Updating
 
-**In the administration:** menu item **🔄 Update**. When opened, the administration checks in the background whether there is a new version. “neu” (new) then appears in the menu, and a notice on the overview. The update page lists the changes. **“Jetzt aktualisieren”** (update now) fetches them, the administration restarts and reloads the page by itself. You stay logged in.
+**In the administration:** menu item **🔄 Update**. When opened, the administration checks in the background whether there is a new version. “new” then appears in the menu, and a notice on the overview. The update page lists the changes. **“Update now”** fetches them, the administration restarts and reloads the page by itself. You stay logged in.
 
 **In the terminal:**
 
@@ -185,7 +194,7 @@ Both projects can be updated independently. They are only connected through the 
 sudo interne-https update
 ```
 
-Both ways fetch the latest version. Settings, certificates and containers remain unchanged; new features take effect the next time you use *Speichern und anwenden* or run `sudo interne-https apply`.
+Both ways fetch the latest version. Settings, certificates and containers remain unchanged; new features take effect the next time you use *Save and apply* or run `sudo interne-https apply`.
 
 **Moving from the earlier installation** under `/opt/skripte/interne-https`: simply run the installation above. The settings in `/opt/interne-https` are adopted, and the Pi-hole synchronisation is converted.
 
@@ -223,8 +232,8 @@ The command removes the containers and **deletes the public DNS record** `*.inte
 ## Notes
 
 - **Setup hangs at `go build …`:** usually the build is still running, so just wait. If it takes too long, use `top` to see whether a `go` or `compile` process is working. `dmesg | grep -i "out of memory"` shows whether memory ran out. In that case give the container 2 GB RAM and apply again.
-- **Proxmox** and other devices with a self-signed certificate: tick *“Zertifikat des Geräts nicht prüfen”*. The console (noVNC) works through Caddy.
-- **Page does not load or redirects wrongly:** tick *“Host-Header des Geräts senden”* (send the device's host header). Some devices expect their own name or IP.
+- **Proxmox** and other devices with a self-signed certificate: tick *“Do not check the device's certificate”*. The console (noVNC) works through Caddy.
+- **Page does not load or redirects wrongly:** tick *“Send the device's host header”*. Some devices expect their own name or IP.
 - **Start path:** if a device's interface is in a subfolder, enter the address with the path, e.g. **Pi-hole** `http://192.168.0.10/admin/`. `https://pihole.intern.firma.de` then redirects straight there. Without the path Pi-hole only shows an empty page, because it redirects `/` to `/admin/` only for the name `pi.hole`. The network search detects this and enters the path itself.
 - **Privacy:** the record `*.intern.firma.de → 192.168.x.x` is in public DNS. Nobody can reach anything through it from outside. Thanks to the wildcard certificate, the individual names do not appear in public certificate logs either.
 - **Static IP:** without the automatic DNS update, the server's IP must be static. Reserve it for the server in the router.
@@ -244,7 +253,7 @@ The command removes the containers and **deletes the public DNS record** `*.inte
 
 Copyright (C) 2026 areadox
 
-Interne HTTPS is free software: you may redistribute and modify it under the terms of the **GNU General Public License version 3** or (at your option) any later version. The full text is in the file [LICENSE](LICENSE). SPDX: `GPL-3.0-or-later`.
+Internal HTTPS is free software: you may redistribute and modify it under the terms of the **GNU General Public License version 3** or (at your option) any later version. The full text is in the file [LICENSE](LICENSE). SPDX: `GPL-3.0-or-later`.
 
 The program is provided without any warranty.
 

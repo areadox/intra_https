@@ -4,7 +4,7 @@
 
 Interne HTTPS and the Docker stack from [areadox/Skripte](https://github.com/areadox/Skripte) are two separate
 projects. They are connected by just **one** file: the list of services that the stack publishes and that
-Interne HTTPS reads in with **"+ Hinzufügen → Aus Docker-Stack übernehmen"** (+ Add → Import from Docker stack). As long as both sides follow these
+Internal HTTPS reads in with **"+ Add → Import from Docker stack"**. As long as both sides follow these
 rules, they can be developed and updated independently.
 
 ## Location

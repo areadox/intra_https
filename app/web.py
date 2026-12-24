@@ -16,6 +16,8 @@ Dateien für Caddy und Docker Compose und wendet sie an.
   web.py apply                 config.json anwenden (ohne Oberfläche)
   web.py status                Zustand der Container anzeigen
 
+Sprache: INTERNE_HTTPS_LANG=de|en, sonst "language" in config.json, sonst Browser bzw. System.
+
 Nur Python-Standardbibliothek. Läuft als root (schreibt nach /opt/interne-https
 und steuert Docker).
 """
@@ -44,6 +46,40 @@ DATA_DIR = os.environ.get("INTERNE_HTTPS_DIR", "/opt/interne-https")
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# ---------------------------------------------------------------- Sprache
+# Ausdrücklich gewählt: --lang bzw. Umschalter auf der Seite; sonst "" (siehe choose_language)
+LANG_CHOSEN = os.environ.get("INTERNE_HTTPS_LANG", "")
+LANG = "de"
+
+
+def tr(de, en):
+    """Text in der aktiven Sprache."""
+    return en if LANG == "en" else de
+
+
+def choose_language(preferred):
+    """Aktive Sprache: ausdrücklich gewählt, dann die Einrichtung (ohne Angabe: Deutsch),
+    sonst preferred (Sprache des Browsers bzw. des Systems)."""
+    if LANG_CHOSEN in ("de", "en"):
+        return LANG_CHOSEN
+    if os.path.exists(CONFIG_FILE):
+        return "en" if load_config().get("language") == "en" else "de"
+    return "de" if (preferred or "").strip().lower().startswith("de") else "en"
+
+
+def page_html():
+    """Verwaltungsseite in der aktiven Sprache (englische Texte aus en.txt)."""
+    with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    if LANG != "en":
+        return html
+    with open(os.path.join(HERE, "en.txt"), encoding="utf-8") as f:
+        pairs = [line.rstrip("\n").split(" => ", 1) for line in f if " => " in line and not line.startswith("#")]
+    pairs.sort(key=lambda p: -len(p[0]))
+    regex = re.compile("|".join("(" + re.sub(r"(\\ )+", r"\\s+", re.escape(de)) + ")" for de, _ in pairs))
+    return regex.sub(lambda m: pairs[m.lastindex - 1][1], html)
+
+
 # ---------------------------------------------------------------- Versionen
 CADDY_VERSION = "2.11.9"
 DDNS_MODULE = "github.com/mholt/caddy-dynamicdns@67d107a42c0279f6e6d58a6afe646745c8b44f78"
@@ -65,7 +101,7 @@ PROVIDERS = {
                ["propagation_delay 600s", "propagation_timeout 900s"]),
     "desec": ("deSEC", "github.com/caddy-dns/desec@v1.1.0", ["DESEC_TOKEN"],
               "desec {\n\ttoken {env.DESEC_TOKEN}\n}", []),
-    "internal": ("Eigene Zertifizierungsstelle (ohne DNS-API)", None, [], None, []),
+    "internal": (("Eigene Zertifizierungsstelle (ohne DNS-API)", "Own certificate authority (without DNS API)"), None, [], None, []),
 }
 
 RE_DOMAIN = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -74,6 +110,7 @@ RE_URL = re.compile(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~%/\-]*)
 RE_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 DEFAULT_CONFIG = {
+    "language": "",             # "de" oder "en"; leer = Deutsch
     "domain": "",
     "zone": "",
     "provider": "cloudflare",
@@ -234,32 +271,33 @@ def service_url(cfg, s):
 def validate(data, saved):
     """Prüft Formulardaten -> (fehler, neue Konfiguration)."""
     errors, cfg = {}, dict(DEFAULT_CONFIG)
+    cfg["language"] = LANG
     domain = str(data.get("domain", "")).strip().lower().rstrip(".")
     cfg["domain"] = domain
     if not RE_DOMAIN.match(domain):
-        errors["domain"] = "Domain wie intern.firma.de angeben."
+        errors["domain"] = tr("Domain wie intern.firma.de angeben.", "Enter a domain such as intern.company.com.")
     cfg["zone"] = str(data.get("zone", "")).strip().lower().rstrip(".")
     if domain and cfg["zone"] and not (domain == cfg["zone"] or domain.endswith("." + cfg["zone"])):
-        errors["zone"] = "Die Domain muss in dieser Zone liegen."
+        errors["zone"] = tr("Die Domain muss in dieser Zone liegen.", "The domain must be within this zone.")
 
     provider = data.get("provider", "")
     if provider not in PROVIDERS:
-        errors["provider"] = "Bitte auswählen."
+        errors["provider"] = tr("Bitte auswählen.", "Please choose.")
         provider = "internal"
     cfg["provider"] = provider
     creds = {}
     for key in PROVIDERS[provider][2]:
         value = str((data.get("credentials") or {}).get(key, "")).strip() or (saved.get("credentials") or {}).get(key, "")
         if not value:
-            errors[f"cred_{key}"] = "Wird benötigt."
+            errors[f"cred_{key}"] = tr("Wird benötigt.", "Required.")
         elif "'" in value or "\n" in value:
-            errors[f"cred_{key}"] = "Ungültige Zeichen."
+            errors[f"cred_{key}"] = tr("Ungültige Zeichen.", "Invalid characters.")
         creds[key] = value
     cfg["credentials"] = creds
 
     cfg["acme_email"] = str(data.get("acme_email", "")).strip()
     if cfg["acme_email"] and not RE_EMAIL.match(cfg["acme_email"]):
-        errors["acme_email"] = "Ungültige E-Mail-Adresse."
+        errors["acme_email"] = tr("Ungültige E-Mail-Adresse.", "Invalid email address.")
     mode = data.get("dns_mode", "auto")
     if mode not in ("auto", "manual", "local", "pihole"):
         mode = "manual"
@@ -268,31 +306,31 @@ def validate(data, saved):
     cfg["pihole_password"] = str(data.get("pihole_password", "")) or str(saved.get("pihole_password", ""))
     if mode == "pihole":
         if not re.match(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?$", cfg["pihole_url"]):
-            errors["pihole_url"] = "Adresse des Pi-hole, z.B. http://192.168.0.10"
+            errors["pihole_url"] = tr("Adresse des Pi-hole, z.B. http://192.168.0.10", "Address of the Pi-hole, e.g. http://192.168.0.10")
         if not cfg["pihole_password"]:
-            errors["pihole_password"] = "Passwort bzw. App-Passwort des Pi-hole angeben."
+            errors["pihole_password"] = tr("Passwort bzw. App-Passwort des Pi-hole angeben.", "Enter the password or app password of the Pi-hole.")
     if mode == "auto" and provider == "internal":
-        errors["dns_mode"] = "Automatisch geht nur mit einem DNS-Anbieter mit API."
+        errors["dns_mode"] = tr("Automatisch geht nur mit einem DNS-Anbieter mit API.", "Automatic only works with a DNS provider that has an API.")
     cfg["dns_mode"] = mode
     cfg["local_ip"] = str(data.get("local_ip", "")).strip()
     cfg["upstream_dns"] = str(data.get("upstream_dns", "")).strip()
     apex = bool(domain) and domain == (cfg["zone"] or ".".join(domain.split(".")[-2:]))
     if mode in ("local", "pihole") and apex and "domain" not in errors:
-        errors["domain"] = (f"Mit internem DNS (eigener Server oder Pi-hole) bitte eine Subdomain wie intern.{domain} verwenden – sonst "
+        errors["domain"] = (tr(f"Mit internem DNS (eigener Server oder Pi-hole) bitte eine Subdomain wie intern.{domain} verwenden – sonst "
                             f"beantwortet der interne DNS auch www.{domain} und die Mail-Server mit dieser IP, "
-                            "und Website und E-Mail sind im Netz nicht mehr erreichbar.")
+                            "und Website und E-Mail sind im Netz nicht mehr erreichbar.", f"With internal DNS (own server or Pi-hole), please use a subdomain such as intern.{domain}. Otherwise the internal DNS also answers www.{domain} and the mail servers with this IP, and the website and email can no longer be reached from the network."))
     if mode == "local":
         try:
             if ipaddress.ip_address(cfg["local_ip"]).version != 4:
                 raise ValueError
         except ValueError:
-            errors["local_ip"] = "IPv4-Adresse dieses Servers angeben (muss fest sein)."
+            errors["local_ip"] = tr("IPv4-Adresse dieses Servers angeben (muss fest sein).", "Enter the IPv4 address of this server (it must be fixed).")
         ups = [u for u in re.split(r"[\s,]+", cfg["upstream_dns"]) if u]
         try:
             if not ups or any(ipaddress.ip_address(u).version != 4 for u in ups):
                 raise ValueError
         except ValueError:
-            errors["upstream_dns"] = "Eine oder mehrere IPv4-Adressen, z.B. 192.168.178.1 (Router)."
+            errors["upstream_dns"] = tr("Eine oder mehrere IPv4-Adressen, z.B. 192.168.178.1 (Router).", "One or more IPv4 addresses, e.g. 192.168.178.1 (router).")
         cfg["upstream_dns"] = " ".join(ups)
     cfg["interface"] = str(data.get("interface", "")).strip()
     cfg["start_page"] = bool(data.get("start_page"))
@@ -304,15 +342,15 @@ def validate(data, saved):
     for i, e in enumerate((data.get("services") or [])[:100]):
         s = {"title": str(e.get("title", "")).strip()[:60], "url": str(e.get("url", "")).strip()}
         if not s["title"]:
-            errors[f"svc_{i}_title"] = "Name fehlt."
+            errors[f"svc_{i}_title"] = tr("Name fehlt.", "Name is missing.")
         if not RE_URL.match(s["url"]):
-            errors[f"svc_{i}_url"] = ("Adresse wie http://192.168.1.20 oder https://192.168.1.5:8006 angeben"
-                                      " (optional mit Startpfad wie /admin/, ohne ? und Leerzeichen).")
+            errors[f"svc_{i}_url"] = (tr("Adresse wie http://192.168.1.20 oder https://192.168.1.5:8006 angeben"
+                                      " (optional mit Startpfad wie /admin/, ohne ? und Leerzeichen).", "Enter an address such as http://192.168.1.20 or https://192.168.1.5:8006 (optionally with a start path such as /admin/, without ? and spaces)."))
         s["subdomain"] = slugify(str(e.get("subdomain", "")).strip() or s["title"])
         if not RE_SUB.match(s["subdomain"]):
-            errors[f"svc_{i}_subdomain"] = "Nur Kleinbuchstaben, Ziffern und Bindestrich."
+            errors[f"svc_{i}_subdomain"] = tr("Nur Kleinbuchstaben, Ziffern und Bindestrich.", "Only lower-case letters, digits and hyphens.")
         elif s["subdomain"] in subs:
-            errors[f"svc_{i}_subdomain"] = "Schon vergeben" + (" (Startseite)" if s["subdomain"] == "start" else "") + "."
+            errors[f"svc_{i}_subdomain"] = tr("Schon vergeben", "Already in use") + (tr(" (Startseite)", " (start page)") if s["subdomain"] == "start" else "") + "."
         subs.add(s["subdomain"])
         s["insecure"] = bool(e.get("insecure"))
         s["rewrite_host"] = bool(e.get("rewrite_host"))
@@ -491,13 +529,13 @@ services:
 
 def render_start_page(cfg):
     import html
-    title = html.escape(cfg.get("start_title") or "Dienste im Firmennetz")
+    title = html.escape(cfg.get("start_title") or tr("Dienste im Firmennetz", "Services in the company network"))
     tiles = "\n".join(
         f'      <a class="tile" href="{html.escape(service_url(cfg, s))}" target="_blank" rel="noopener"><b>{html.escape(s["title"])}</b>'
         f'<small>{html.escape(s.get("description") or s["subdomain"] + "." + cfg["domain"])}</small></a>'
-        for s in cfg["services"]) or "      <p>Noch keine Dienste eingetragen.</p>"
+        for s in cfg["services"]) or tr("      <p>Noch keine Dienste eingetragen.</p>", "      <p>No services entered yet.</p>")
     return f"""<!doctype html>
-<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="{LANG}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
 <style>
   :root {{ --bg:#f5f6f8; --card:#fff; --text:#1d2330; --muted:#5d6677; --line:#dde1e8; --accent:#2f6fde; }}
@@ -578,16 +616,16 @@ def pihole_request(base, method, path, body=None, sid=None):
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")[:200]
         if e.code == 404 and path == "/api/auth":
-            raise PiholeError(f"Unter {base} gibt es keine Pi-hole-v6-Schnittstelle (HTTP 404). Adresse prüfen – "
-                              "Pi-hole v5 wird nicht unterstützt, dann die Zeile von Hand eintragen (siehe README).") from None
+            raise PiholeError(tr(f"Unter {base} gibt es keine Pi-hole-v6-Schnittstelle (HTTP 404). Adresse prüfen – "
+                              "Pi-hole v5 wird nicht unterstützt, dann die Zeile von Hand eintragen (siehe README).", f"There is no Pi-hole v6 interface at {base} (HTTP 404). Check the address. Pi-hole v5 is not supported; in that case enter the line by hand (see README).")) from None
         if e.code == 401 and path == "/api/auth":
-            raise PiholeError("Pi-hole hat die Anmeldung abgelehnt (falsches Passwort). Passwort bzw. App-Passwort "
-                              "prüfen.") from None
+            raise PiholeError(tr("Pi-hole hat die Anmeldung abgelehnt (falsches Passwort). Passwort bzw. App-Passwort "
+                              "prüfen.", "Pi-hole rejected the sign-in (wrong password). Check the password or app password.")) from None
         if e.code == 429:
-            raise PiholeError("Pi-hole meldet zu viele Anmeldeversuche – kurz warten und erneut versuchen.") from None
+            raise PiholeError(tr("Pi-hole meldet zu viele Anmeldeversuche – kurz warten und erneut versuchen.", "Pi-hole reports too many sign-in attempts – wait a moment and try again.")) from None
         raise PiholeError(f"{method} {path}: HTTP {e.code} {detail}") from None
     except (urllib.error.URLError, OSError) as e:
-        raise PiholeError(f"Pi-hole unter {base} nicht erreichbar: {e}") from None
+        raise PiholeError(tr(f"Pi-hole unter {base} nicht erreichbar: {e}", f"Pi-hole at {base} cannot be reached: {e}")) from None
 
 
 def pihole_base(url):
@@ -627,9 +665,9 @@ def pihole_update(cfg, log, ip=None, remove=False):
         session = auth.get("session") or {}
         if not session.get("valid"):
             detail = session.get("message") or (auth.get("error") or {}).get("message") or ""
-            raise PiholeError("Pi-hole hat die Anmeldung abgelehnt" + (f" ({detail})" if detail else "")
-                              + ". Passwort bzw. App-Passwort prüfen – bei eingeschalteter Zwei-Faktor-Anmeldung "
-                              "ein App-Passwort verwenden.")
+            raise PiholeError(tr("Pi-hole hat die Anmeldung abgelehnt", "Pi-hole rejected the sign-in") + (f" ({detail})" if detail else "")
+                              + tr(". Passwort bzw. App-Passwort prüfen – bei eingeschalteter Zwei-Faktor-Anmeldung "
+                              "ein App-Passwort verwenden.", ". Check the password or app password – if two-factor sign-in is switched on, use an app password."))
         sid = session.get("sid")   # None, wenn im Pi-hole kein Passwort gesetzt ist
         try:
             current = (pihole_request(base, "GET", "/api/config/dns/hosts", sid=sid)
@@ -638,13 +676,13 @@ def pihole_update(cfg, log, ip=None, remove=False):
             if line:
                 wanted.append(line)
             if wanted == current:
-                log("Pi-hole: Einträge sind aktuell." if line else "Pi-hole: kein eigener Eintrag vorhanden.")
+                log(tr("Pi-hole: Einträge sind aktuell.", "Pi-hole: entries are up to date.") if line else tr("Pi-hole: kein eigener Eintrag vorhanden.", "Pi-hole: no entry of our own present."))
             else:
                 pihole_request(base, "PATCH", "/api/config", {"config": {"dns": {"hosts": wanted}}}, sid=sid)
                 if line:
-                    log(f"Pi-hole: {len(pihole_names(cfg))} Name(n) auf {ip} gesetzt (Lokale DNS-Einträge).")
+                    log(tr(f"Pi-hole: {len(pihole_names(cfg))} Name(n) auf {ip} gesetzt (Lokale DNS-Einträge).", f"Pi-hole: {len(pihole_names(cfg))} name(s) set to {ip} (Local DNS Records)."))
                 else:
-                    log("Pi-hole: eigene Einträge entfernt.")
+                    log(tr("Pi-hole: eigene Einträge entfernt.", "Pi-hole: our own entries removed."))
             cfg["pihole_line"] = line
             return True
         finally:
@@ -654,7 +692,7 @@ def pihole_update(cfg, log, ip=None, remove=False):
                 except PiholeError:
                     pass
     except PiholeError as e:
-        log(f"WARNUNG: {e}")
+        log(tr(f"WARNUNG: {e}", f"WARNING: {e}"))
         return False
 
 
@@ -676,7 +714,7 @@ def manage_sync_timer(enable, log):
                    "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\n\n[Install]\nWantedBy=timers.target\n")
         subprocess.run(["systemctl", "daemon-reload"], capture_output=True)
         subprocess.run(["systemctl", "enable", "--now", "interne-https-sync.timer"], capture_output=True)
-        log("Pi-hole-Abgleich alle 5 Minuten eingerichtet (interne-https-sync.timer).")
+        log(tr("Pi-hole-Abgleich alle 5 Minuten eingerichtet (interne-https-sync.timer).", "Pi-hole sync every 5 minutes set up (interne-https-sync.timer)."))
     elif os.path.exists(SYNC_UNIT + ".timer"):
         subprocess.run(["systemctl", "disable", "--now", "interne-https-sync.timer"], capture_output=True)
         for ext in (".timer", ".service"):
@@ -826,9 +864,9 @@ def scan_network(cidr):
     try:
         net = ipaddress.ip_network(cidr, strict=False)
     except ValueError:
-        raise ValueError("Netz wie 192.168.0.0/24 angeben.") from None
+        raise ValueError(tr("Netz wie 192.168.0.0/24 angeben.", "Enter a network such as 192.168.0.0/24.")) from None
     if net.version != 4 or net.num_addresses > 1024 or not net.is_private:
-        raise ValueError("Bitte ein privates IPv4-Netz mit höchstens 1024 Adressen, z.B. 192.168.0.0/24.")
+        raise ValueError(tr("Bitte ein privates IPv4-Netz mit höchstens 1024 Adressen, z.B. 192.168.0.0/24.", "Please enter a private IPv4 network with at most 1024 addresses, e.g. 192.168.0.0/24."))
     hosts = [str(h) for h in net.hosts()]
     alive = set()
     with ThreadPoolExecutor(max_workers=256) as ex:
@@ -869,7 +907,7 @@ def scan_network(cidr):
         f["hostname"] = names.get(f["ip"], "")
         f["self"] = f["ip"] == own
         short = f["hostname"].split(".")[0] if f["hostname"] else ""
-        f["suggest"] = f["known"] or (f["title"] if 0 < len(f["title"]) <= 30 else "") or short or f"Gerät {f['ip']}"
+        f["suggest"] = f["known"] or (f["title"] if 0 < len(f["title"]) <= 30 else "") or short or tr(f"Gerät {f['ip']}", f"Device {f['ip']}")
     found.sort(key=lambda f: (tuple(int(x) for x in f["ip"].split(".")), f["port"]))
 
     # Geräteliste speichern (für die Tabelle „Geräte“); eigene Bezeichnungen bleiben erhalten
@@ -896,7 +934,7 @@ def fetch_stack_services(address):
     import urllib.request
     address = address.strip().removeprefix("http://").removeprefix("https://").rstrip("/")
     if not re.match(r"^[A-Za-z0-9.\-]+(:\d{1,5})?$", address):
-        raise ValueError("Adresse wie 192.168.0.30 oder 192.168.0.30:8082 angeben.")
+        raise ValueError(tr("Adresse wie 192.168.0.30 oder 192.168.0.30:8082 angeben.", "Enter an address such as 192.168.0.30 or 192.168.0.30:8082."))
     if ":" not in address:
         address += ":8082"
     try:
@@ -904,16 +942,16 @@ def fetch_stack_services(address):
         with opener.open(f"http://{address}/dienste.json", timeout=10) as r:
             data = json.loads(r.read(200_000))
     except Exception as e:  # noqa: BLE001
-        raise ValueError(f"Liste unter http://{address}/dienste.json nicht abrufbar ({e}). Läuft der Stack mit "
-                         "Hilfeseite und ohne eigene Domain?") from None
+        raise ValueError(tr(f"Liste unter http://{address}/dienste.json nicht abrufbar ({e}). Läuft der Stack mit "
+                         "Hilfeseite und ohne eigene Domain?", f"The list at http://{address}/dienste.json cannot be loaded ({e}). Is the stack running with the help page and without a domain of its own?")) from None
     if not isinstance(data, dict) or not isinstance(data.get("services"), list):
-        raise ValueError(f"http://{address}/dienste.json ist keine Dienste-Liste eines Docker-Stacks.")
+        raise ValueError(tr(f"http://{address}/dienste.json ist keine Dienste-Liste eines Docker-Stacks.", f"http://{address}/dienste.json is not a list of services from a Docker stack."))
     # Schnittstelle siehe STACK-SCHNITTSTELLE.md: neuere Formate ergänzen nur Felder,
     # unbekannte Felder werden ignoriert.
     fmt = data.get("format", 1)
     note = ""
     if isinstance(fmt, int) and fmt > STACK_FORMAT:
-        note = "Der Stack ist neuer als dieses Tool – bitte Interne HTTPS aktualisieren: sudo interne-https update"
+        note = tr("Der Stack ist neuer als dieses Tool – bitte Interne HTTPS aktualisieren: sudo interne-https update", "The stack is newer than this tool – please update Internal HTTPS: sudo interne-https update")
     out = []
     for sv in data["services"][:100]:
         if isinstance(sv, dict) and sv.get("title") and RE_URL.match(str(sv.get("url", ""))):
@@ -928,11 +966,11 @@ def delete_public_record(cfg, log, image=None):
         return True
     image = image or image_name(cfg)
     zone, name = zone_of(cfg), ddns_record(cfg)
-    log(f"Öffentlichen DNS-Eintrag {name}.{zone} beim Anbieter löschen ...")
+    log(tr(f"Öffentlichen DNS-Eintrag {name}.{zone} beim Anbieter löschen ...", f"Deleting the public DNS record {name}.{zone} at the provider ..."))
     # Zugangsdaten über eine nur für root lesbare Datei, nicht über die Kommandozeile
     fd, env_path = tempfile.mkstemp(prefix=".dnsctl-", dir=DATA_DIR)
     with os.fdopen(fd, "w") as f:
-        f.write(f"DNS_PROVIDER={cfg['provider']}\n")
+        f.write(f"DNS_PROVIDER={cfg['provider']}\nINTERNE_HTTPS_LANG={LANG}\n")
         f.writelines(f"{k}={v}\n" for k, v in cfg["credentials"].items())
     cmd = ["docker", "run", "--rm", "--env-file", env_path, "--entrypoint", "dnsctl", image, "delete", zone, name]
     log(f"$ {' '.join(cmd)}")
@@ -943,7 +981,7 @@ def delete_public_record(cfg, log, image=None):
     for line in (proc.stdout + proc.stderr).splitlines():
         log(line)
     if proc.returncode != 0:
-        log(f"WARNUNG: Eintrag konnte nicht gelöscht werden – bitte beim Anbieter von Hand löschen ({name}.{zone}).")
+        log(tr(f"WARNUNG: Eintrag konnte nicht gelöscht werden – bitte beim Anbieter von Hand löschen ({name}.{zone}).", f"WARNING: the record could not be deleted – please delete it by hand at the provider ({name}.{zone})."))
         return False
     return True
 
@@ -962,17 +1000,17 @@ def apply(cfg, log=print, old=None):
     old: vorherige Konfiguration – war dort das automatische DNS-Update aktiv und ist es jetzt
     nicht mehr (oder hat sich die Domain geändert), wird der alte öffentliche Eintrag gelöscht."""
     if not shutil.which("docker"):
-        log("FEHLER: Docker ist nicht installiert.")
+        log(tr("FEHLER: Docker ist nicht installiert.", "ERROR: Docker is not installed."))
         return False
-    log("Dateien erzeugen ...")
+    log(tr("Dateien erzeugen ...", "Creating files ..."))
     backup = generate(cfg)
     compose = ["docker", "compose", "-f", os.path.join(DATA_DIR, "compose.yml")]
     if acme(cfg):
-        log("Caddy mit DNS-Plugin bauen (beim ersten Mal 3-10 Minuten; der Schritt 'go build' zeigt lange keine Ausgabe) ...")
+        log(tr("Caddy mit DNS-Plugin bauen (beim ersten Mal 3-10 Minuten; der Schritt 'go build' zeigt lange keine Ausgabe) ...", "Building Caddy with the DNS plugin (3-10 minutes the first time; the 'go build' step shows no output for a long time) ..."))
     if run(compose + ["up", "-d", "--build", "--remove-orphans"], log) != 0:
-        log("FEHLER: Container konnten nicht gestartet werden.")
+        log(tr("FEHLER: Container konnten nicht gestartet werden.", "ERROR: the containers could not be started."))
         return False
-    log("Konfiguration prüfen und neu laden ...")
+    log(tr("Konfiguration prüfen und neu laden ...", "Checking and reloading the configuration ..."))
     for _ in range(10):
         rc = run(compose + ["exec", "-T", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
                             "--adapter", "caddyfile"], log)
@@ -980,12 +1018,12 @@ def apply(cfg, log=print, old=None):
             break
         time.sleep(2)
     if rc != 0:
-        log("FEHLER: Caddy hat die neue Konfiguration abgelehnt.")
+        log(tr("FEHLER: Caddy hat die neue Konfiguration abgelehnt.", "ERROR: Caddy rejected the new configuration."))
         if backup:
             shutil.copy2(backup, os.path.join(DATA_DIR, "conf", "Caddyfile"))
             run(compose + ["exec", "-T", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
                            "--adapter", "caddyfile"], log)
-            log("Die vorherige Konfiguration wurde wiederhergestellt.")
+            log(tr("Die vorherige Konfiguration wurde wiederhergestellt.", "The previous configuration has been restored."))
         return False
     if ddns(cfg):
         run(["docker", "restart", "interne-https-dyndns"], log)
@@ -1011,15 +1049,15 @@ def apply(cfg, log=print, old=None):
     if pihole_mode(cfg):
         ip = current_ip(cfg)
         if not ip:
-            log("WARNUNG: IP dieses Servers nicht ermittelt – Pi-hole-Eintrag nicht gesetzt.")
+            log(tr("WARNUNG: IP dieses Servers nicht ermittelt – Pi-hole-Eintrag nicht gesetzt.", "WARNING: the IP of this server could not be determined – Pi-hole entry not set."))
         elif not pihole_update(cfg, log, ip):
-            log("Der Pi-hole-Eintrag konnte nicht gesetzt werden – siehe Warnung oben.")
+            log(tr("Der Pi-hole-Eintrag konnte nicht gesetzt werden – siehe Warnung oben.", "The Pi-hole entry could not be set – see the warning above."))
     elif old and pihole_mode(old):
         cfg["pihole_line"] = ""
     save_config(cfg)   # u.a. die zuletzt geschriebene Pi-hole-Zeile merken
     manage_sync_timer(pihole_mode(cfg), log)
     run(compose + ["ps"], log)
-    log("Fertig.")
+    log(tr("Fertig.", "Done."))
     return True
 
 
@@ -1051,13 +1089,13 @@ def check_update():
     """Holt den Stand von GitHub und listet neue Änderungen (ohne etwas zu ändern)."""
     v = version_info()
     if not v["git"]:
-        raise ValueError("Dieses Verzeichnis ist keine git-Installation – bitte wie in der Anleitung neu installieren.")
+        raise ValueError(tr("Dieses Verzeichnis ist keine git-Installation – bitte wie in der Anleitung neu installieren.", "This folder is not a git installation – please reinstall as described in the instructions."))
     try:
         r = git("fetch", "--quiet", "origin", v["branch"])
     except subprocess.TimeoutExpired:
-        raise ValueError("GitHub antwortet nicht (Zeitüberschreitung).") from None
+        raise ValueError(tr("GitHub antwortet nicht (Zeitüberschreitung).", "GitHub does not respond (timeout).")) from None
     if r.returncode != 0:
-        raise ValueError("GitHub nicht erreichbar: " + (r.stderr.strip().splitlines() or ["unbekannter Fehler"])[-1])
+        raise ValueError(tr("GitHub nicht erreichbar: ", "GitHub cannot be reached: ") + (r.stderr.strip().splitlines() or [tr("unbekannter Fehler", "unknown error")])[-1])
     log = git("log", "--format=%h|%cs|%s", "HEAD..FETCH_HEAD").stdout.strip().splitlines()
     changes = [dict(zip(("commit", "date", "subject"), (x.split("|", 2) + ["", ""])[:3])) for x in log]
     return {**v, "available": len(changes), "changes": changes[:30]}
@@ -1067,14 +1105,14 @@ def do_update():
     """Aktualisiert auf den Stand von GitHub (nur vorwärts, lokale Änderungen bleiben unangetastet)."""
     info = check_update()
     if not info["available"]:
-        return info, "Bereits aktuell."
+        return info, tr("Bereits aktuell.", "Already up to date.")
     if info["local_changes"]:
-        raise ValueError("Im Programmverzeichnis wurden Dateien von Hand geändert – Update abgebrochen. "
-                         f"Im Terminal prüfen: git -C {REPO_DIR} status")
+        raise ValueError(tr("Im Programmverzeichnis wurden Dateien von Hand geändert – Update abgebrochen. "
+                         f"Im Terminal prüfen: git -C {REPO_DIR} status", f"Files in the program folder were changed by hand – update cancelled. Check in the terminal: git -C {REPO_DIR} status"))
     r = git("merge", "--ff-only", "FETCH_HEAD")
     if r.returncode != 0:
-        raise ValueError("Update nicht möglich: " + (r.stderr.strip().splitlines() or ["unbekannter Fehler"])[-1])
-    return {**version_info(), "available": 0, "changes": []}, f"Aktualisiert ({info['available']} Änderung(en))."
+        raise ValueError(tr("Update nicht möglich: ", "Update not possible: ") + (r.stderr.strip().splitlines() or [tr("unbekannter Fehler", "unknown error")])[-1])
+    return {**version_info(), "available": 0, "changes": []}, tr(f"Aktualisiert ({info['available']} Änderung(en)).", f"Updated ({info['available']} change(s)).")
 
 
 # =================================================================== Web
@@ -1097,7 +1135,7 @@ def public_settings():
         "config": {**{k: v for k, v in cfg.items() if k not in ("credentials", "pihole_password")},
                    "pihole_password_saved": bool(cfg.get("pihole_password")),
                    "credentials_saved": sorted(k for k, v in (cfg.get("credentials") or {}).items() if v)},
-        "providers": [{"id": k, "title": v[0], "keys": v[2]} for k, v in PROVIDERS.items()],
+        "providers": [{"id": k, "title": tr(*v[0]) if isinstance(v[0], tuple) else v[0], "keys": v[2]} for k, v in PROVIDERS.items()],
         "server_ip": ip,
         "gateway": default_gateway(),
         "subnet": local_subnet(),
@@ -1127,7 +1165,7 @@ def apply_in_background(cfg):
         save_config(cfg)
         ok = apply(cfg, log, old)
     except Exception as exc:  # noqa: BLE001 – Fehler im Browser anzeigen statt abzustürzen
-        log(f"FEHLER: {exc}")
+        log(tr(f"FEHLER: {exc}", f"ERROR: {exc}"))
     with State.lock:
         State.status = "success" if ok else "failed"
 
@@ -1160,12 +1198,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def deny(self):
         time.sleep(1)
-        self.send(403, "<!doctype html><meta charset=utf-8><p style='font-family:system-ui;margin:3rem'>"
-                       "Kein Zugriff – bitte den Link mit <code>?token=…</code> aus dem Terminal öffnen.</p>",
+        self.send(403, tr("<!doctype html><meta charset=utf-8><p style='font-family:system-ui;margin:3rem'>"
+                       "Kein Zugriff – bitte den Link mit <code>?token=…</code> aus dem Terminal öffnen.</p>", "<!doctype html><meta charset=utf-8><p style='font-family:system-ui;margin:3rem'>No access – please open the link with <code>?token=…</code> from the terminal.</p>"),
                   "text/html; charset=utf-8")
 
     def do_GET(self):
-        global LAST
+        global LAST, LANG, LANG_CHOSEN
         LAST = time.time()
         url = urlparse(self.path)
         if url.path == "/":
@@ -1177,8 +1215,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.deny()
             if not self.authorized():
                 return self.deny()
-            with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
-                return self.send(200, f.read(), "text/html; charset=utf-8")
+            wanted = parse_qs(url.query).get("lang", [""])[0]
+            if wanted in ("de", "en"):
+                LANG_CHOSEN = LANG = wanted
+                if os.path.exists(CONFIG_FILE) and State.status != "running":
+                    save_config({**load_config(), "language": wanted})
+                return self.send(303, "", extra={"Location": "/"})
+            LANG = choose_language(self.headers.get("Accept-Language"))
+            return self.send(200, page_html(), "text/html; charset=utf-8")
         if not self.authorized():
             return self.deny()
         if url.path == "/api/info":
@@ -1191,7 +1235,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with open(root_cert_path(), "rb") as f:
                 return self.send(200, f.read(), "application/x-x509-ca-cert",
                                  {"Content-Disposition": 'attachment; filename="interne-https-root.crt"'})
-        self.send(404, {"error": "nicht gefunden"})
+        self.send(404, {"error": tr("nicht gefunden", "not found")})
 
     def do_POST(self):
         global LAST
@@ -1210,7 +1254,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise ValueError
             data = json.loads(self.rfile.read(length) or b"{}")
         except (ValueError, json.JSONDecodeError):
-            return self.send(400, {"error": "Ungültige Anfrage"})
+            return self.send(400, {"error": tr("Ungültige Anfrage", "Invalid request")})
         if path == "/api/scan":
             try:
                 cidr = str(data.get("cidr", "")).strip()
@@ -1224,7 +1268,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 return self.send(200, {"ok": True, "devices": set_device_label(str(data.get("ip", "")), data.get("label", ""))})
             except ValueError:
-                return self.send(200, {"ok": False, "error": "Ungültige IP-Adresse."})
+                return self.send(200, {"ok": False, "error": tr("Ungültige IP-Adresse.", "Invalid IP address.")})
         if path == "/api/import-stack":
             try:
                 return self.send(200, {"ok": True, **fetch_stack_services(str(data.get("address", "")))})
@@ -1238,12 +1282,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/update":
             with State.lock:
                 if State.status == "running":
-                    return self.send(200, {"ok": False, "error": "Es wird gerade angewendet – bitte danach aktualisieren."})
+                    return self.send(200, {"ok": False, "error": tr("Es wird gerade angewendet – bitte danach aktualisieren.", "Settings are being applied – please update afterwards.")})
             try:
                 info, msg = do_update()
             except ValueError as e:
                 return self.send(200, {"ok": False, "error": str(e)})
-            restart = msg != "Bereits aktuell."
+            restart = msg.startswith(tr("Aktualisiert", "Updated"))
             self.send(200, {"ok": True, "message": msg, "restart": restart, **info})
             if restart:
                 # Verwaltung mit dem neuen Programmstand neu starten (gleicher Port, gleicher Zugang)
@@ -1253,13 +1297,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/apply":
             with State.lock:
                 if State.status == "running":
-                    return self.send(409, {"error": "Läuft bereits"})
+                    return self.send(409, {"error": tr("Läuft bereits", "Already running")})
             errors, cfg = validate(data, load_config())
             if errors:
                 return self.send(200, {"ok": False, "errors": errors})
             threading.Thread(target=apply_in_background, args=(cfg,), daemon=True).start()
             return self.send(200, {"ok": True})
-        self.send(404, {"error": "nicht gefunden"})
+        self.send(404, {"error": tr("nicht gefunden", "not found")})
 
 
 def serve(port):
@@ -1291,18 +1335,18 @@ def serve(port):
         raise
 
     if restarted:
-        print("Verwaltung nach dem Update neu gestartet – der Link von vorhin gilt weiter.", flush=True)
+        print(tr("Verwaltung nach dem Update neu gestartet – der Link von vorhin gilt weiter.", "Management restarted after the update – the previous link is still valid."), flush=True)
     print("\n" + "=" * 74)
-    print(" INTERNE HTTPS – Verwaltung im Browser öffnen:\n")
-    print(f"   https://{ip or '<IP-dieses-Servers>'}:{port}/?token={State.token}\n")
-    print(" Zertifikatswarnung des Browsers bestätigen (nur diese Verwaltungsseite).")
-    print(" Beenden: im Browser auf 'Beenden' oder hier Strg+C.")
+    print(tr(" INTERNE HTTPS – Verwaltung im Browser öffnen:\n", " INTERNAL HTTPS – open the management page in the browser:\n"))
+    print(tr(f"   https://{ip or '<IP-dieses-Servers>'}:{port}/?token={State.token}\n", f"   https://{ip or '<IP-of-this-server>'}:{port}/?token={State.token}\n"))
+    print(tr(" Zertifikatswarnung des Browsers bestätigen (nur diese Verwaltungsseite).", " Accept the browser's certificate warning (only for this management page)."))
+    print(tr(" Beenden: im Browser auf 'Beenden' oder hier Strg+C.", " To quit: 'Quit' in the browser or Ctrl+C here."))
     print("=" * 74, flush=True)
 
     def watchdog():
         while not SHUTDOWN.wait(10):
             if time.time() - LAST > 3600 and State.status != "running":
-                print("60 Minuten keine Aktivität – Verwaltung wird beendet.", flush=True)
+                print(tr("60 Minuten keine Aktivität – Verwaltung wird beendet.", "60 minutes without activity – management is closing."), flush=True)
                 break
         time.sleep(1)
         server.shutdown()
@@ -1317,34 +1361,37 @@ def serve(port):
         pass
     server.server_close()
     if State.restart:
-        env = {**os.environ, "INTERNE_HTTPS_TOKEN": State.token, "INTERNE_HTTPS_RESTARTED": "1", "INTERNE_HTTPS_TLS": tmp}
+        env = {**os.environ, "INTERNE_HTTPS_TOKEN": State.token, "INTERNE_HTTPS_RESTARTED": "1", "INTERNE_HTTPS_TLS": tmp,
+               "INTERNE_HTTPS_LANG": LANG}
         os.execve(sys.executable, [sys.executable, os.path.join(HERE, "web.py"), "serve", "--port", str(port)], env)
     shutil.rmtree(tmp, ignore_errors=True)
-    print("Verwaltung beendet.", flush=True)
+    print(tr("Verwaltung beendet.", "Management closed."), flush=True)
     return 0
 
 
 def main():
+    global LANG
+    LANG = choose_language(os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG"))
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve")
     s.add_argument("--port", type=int, default=8899)
     sub.add_parser("apply")
     sub.add_parser("status")
-    sub.add_parser("sync", help="Pi-hole-Eintrag an die aktuelle IP anpassen (für den Timer)")
+    sub.add_parser("sync", help=tr("Pi-hole-Eintrag an die aktuelle IP anpassen (für den Timer)", "adjust the Pi-hole entry to the current IP (for the timer)"))
     u = sub.add_parser("uninstall")
-    u.add_argument("--purge", action="store_true", help="auch /opt/interne-https (Konfiguration, Zertifikate) löschen")
+    u.add_argument("--purge", action="store_true", help=tr("auch /opt/interne-https (Konfiguration, Zertifikate) löschen", "also delete /opt/interne-https (configuration, certificates)"))
     args = p.parse_args()
     if args.cmd == "serve":
         return serve(args.port)
     if args.cmd == "apply":
         if not os.path.exists(CONFIG_FILE):
-            print(f"Keine Konfiguration gefunden ({CONFIG_FILE}). Bitte zuerst über die Weboberfläche einrichten.")
+            print(tr(f"Keine Konfiguration gefunden ({CONFIG_FILE}). Bitte zuerst über die Weboberfläche einrichten.", f"No configuration found ({CONFIG_FILE}). Please set it up in the web interface first."))
             return 1
         current = load_config()
         errors, cfg = validate({**current, "dns_mode": dns_mode(current)}, current)
         if errors:
-            print("Fehler in config.json:")
+            print(tr("Fehler in config.json:", "Errors in config.json:"))
             for k, v in errors.items():
                 print(f"  {k}: {v}")
             return 1
@@ -1374,10 +1421,10 @@ def main():
             subprocess.call(["docker", "compose", "-f", compose_file, "down", "--remove-orphans"])
         if args.purge:
             shutil.rmtree(DATA_DIR, ignore_errors=True)
-            print(f"{DATA_DIR} gelöscht.")
+            print(tr(f"{DATA_DIR} gelöscht.", f"{DATA_DIR} deleted."))
         else:
-            print(f"Container entfernt. Konfiguration und Zertifikate liegen weiter in {DATA_DIR} "
-                  "(endgültig löschen: uninstall --purge).")
+            print(tr(f"Container entfernt. Konfiguration und Zertifikate liegen weiter in {DATA_DIR} "
+                  "(endgültig löschen: uninstall --purge).", f"Containers removed. The configuration and certificates are still in {DATA_DIR} (to delete them for good: uninstall --purge)."))
         return 0
     if args.cmd == "status":
         return subprocess.call(["docker", "compose", "-f", os.path.join(DATA_DIR, "compose.yml"), "ps"])

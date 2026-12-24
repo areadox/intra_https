@@ -79,6 +79,15 @@ sudo /opt/intra_https/interne-https.sh
 5. Unten rechts **„Speichern und anwenden“**. Fehlt noch etwas, springt die Verwaltung auf die betroffene Seite, im Menü steht ein roter Zähler. Beim ersten Mal wird Caddy mit dem DNS-Plugin gebaut, das dauert 3–10 Minuten, mit einem CPU-Kern auch länger. Der letzte Schritt `go build …` zeigt dabei minutenlang keine Ausgabe, das ist normal. Das Zertifikat kommt danach im Hintergrund, bei netcup kann das bis zu 15 Minuten dauern.
 6. **Fritzbox und andere Router mit DNS-Rebind-Schutz:** Unter *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz* trägst du `intern.auto-wilde.eu` als Ausnahme ein. Sonst lösen die Namen im Netz nicht auf.
 
+## Sprache
+
+Die Verwaltung, die Startseite und die Meldungen im Terminal gibt es auf Deutsch und Englisch.
+
+- Beim ersten Mal gilt die Sprache des Browsers. Umschalten kannst du oben rechts auf der Seite (**Deutsch · English**).
+- Im Terminal: `sudo interne-https --lang de` oder `--lang en` (als erste Angabe). Ohne Angabe gilt die Sprache der Einrichtung, sonst die des Systems.
+- Die Wahl steht in der `config.json` als `"language": "de"` oder `"en"`. Eine vorhandene Einrichtung ohne diesen Eintrag bleibt deutsch.
+- Die Startseite wechselt mit dem nächsten *Speichern und anwenden*.
+
 ## Nur internes DNS (kein öffentlicher Eintrag)
 
 Wenn `*.intern.firma.de` nicht im öffentlichen DNS stehen soll:

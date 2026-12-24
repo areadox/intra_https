@@ -143,6 +143,7 @@
   <span class="logo">🔒 Interne HTTPS</span>
   <span class="chip" id="head_domain">noch nicht eingerichtet</span>
   <span class="spacer"></span>
+  <span class="muted"><a href="/?lang=de">Deutsch</a> · <a href="/?lang=en">English</a></span>
   <button type="button" class="ghost" id="quit_btn">Beenden</button>
 </header>
 
@@ -986,7 +987,7 @@ async function poll(data) {
   }
   $("run_info").textContent = "";
   const ok = r.status === "success";
-  const warnings = $("log").textContent.split("\n").filter((l) => l.startsWith("WARNUNG"));
+  const warnings = $("log").textContent.split("\n").filter((l) => /^(WARNUNG|WARNING)/.test(l));
   $("run_status").innerHTML = "";
   $("run_status").append(el("span", {style: "color:var(--" + (ok ? "ok" : "err") + ")", text: ok ? "✔ Angewendet" : "✖ Fehlgeschlagen – siehe Ausgabe"}));
   if (!ok) $("log_details").open = true;
@@ -1005,7 +1006,7 @@ function showResult(data, warnings) {
   if (data.start_page) add("Startseite", "https://start." + d);
   for (const s of data.services) add(s.title, "https://" + (s.subdomain.trim() || slugify(s.title)) + "." + d);
   const notes = $("result_notes"); notes.innerHTML = "";
-  for (const w of warnings) notes.appendChild(el("div", {class: "banner err", text: w.replace(/^WARNUNG:\s*/, "")}));
+  for (const w of warnings) notes.appendChild(el("div", {class: "banner err", text: w.replace(/^(WARNUNG|WARNING):\s*/, "")}));
   if (data.provider === "internal") {
     notes.appendChild(el("div", {class: "banner"}, ["Eigene Zertifizierungsstelle: ", el("a", {href: "/root.crt", text: "Root-Zertifikat herunterladen"}),
       " und auf allen Geräten als vertrauenswürdig installieren."]));
