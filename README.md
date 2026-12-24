@@ -247,6 +247,10 @@ Der Befehl entfernt die Container und **löscht den öffentlichen DNS-Eintrag** 
   ```
 - **Sichern:** Alles Wichtige liegt in `/opt/interne-https`. Die Datei `config.json` enthält das API-Token und ist nur für root lesbar.
 
+## Unterstützen
+
+Wenn dir das Programm hilft, freue ich mich über einen Kaffee: [ko-fi.com/areadox](https://ko-fi.com/areadox) – freiwillig und ohne Gegenleistung.
+
 ## Lizenz
 
 Copyright (C) 2026 areadox
