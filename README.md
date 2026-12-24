@@ -1,5 +1,7 @@
 # Interne HTTPS
 
+🇩🇪 Deutsch · [🇬🇧 English](README.en.md)
+
 Macht Geräte und Programme im Firmennetz unter **`https://name.intern.firma.de`** erreichbar, zum Beispiel:
 - NAS, Drucker, Router
 - **Proxmox**
