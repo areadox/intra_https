@@ -249,6 +249,10 @@ The command removes the containers and **deletes the public DNS record** `*.inte
   ```
 - **Backup:** everything important is in `/opt/interne-https`. The file `config.json` contains the API token and is only readable by root.
 
+## Support
+
+If the program helps you, I'd appreciate a coffee: [ko-fi.com/areadox](https://ko-fi.com/areadox) – voluntary, no strings attached.
+
 ## Licence
 
 Copyright (C) 2026 areadox
