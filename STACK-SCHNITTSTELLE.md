@@ -1,5 +1,7 @@
 # Schnittstelle zum Docker-Stack
 
+🇩🇪 Deutsch · [🇬🇧 English](STACK-SCHNITTSTELLE.en.md)
+
 Interne HTTPS und der Docker-Stack aus [areadox/Skripte](https://github.com/areadox/Skripte) sind zwei getrennte
 Projekte. Sie hängen nur über **eine** Datei zusammen: die Dienste-Liste, die der Stack veröffentlicht und die
 Interne HTTPS mit **„+ Hinzufügen → Aus Docker-Stack übernehmen“** einliest. Solange beide Seiten diese Regeln

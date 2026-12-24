@@ -171,7 +171,7 @@ If the **Docker stack** from [areadox/Skripte](https://github.com/areadox/Skript
 
 If services are added to the stack later, click “übernehmen” (import) again in Interne HTTPS. Services that already exist are skipped, and missing start paths (e.g. `/admin/` for Pi-hole) are added.
 
-Both projects can be updated independently. They are only connected through the service list `dienste.json`, whose format is defined in [STACK-SCHNITTSTELLE.md](STACK-SCHNITTSTELLE.md) (in German).
+Both projects can be updated independently. They are only connected through the service list `dienste.json`, whose format is defined in [STACK-SCHNITTSTELLE.en.md](STACK-SCHNITTSTELLE.en.md).
 
 > The stack's central login (Authelia) does not work in this variant because it needs its own domain in the stack.
 
